@@ -12,6 +12,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm ci
+      - run: node node_modules/electron/install.js
       - run: cargo build --release --manifest-path native/Cargo.toml
       - run: node --test
       - run: powershell -ExecutionPolicy Bypass -File e2e/windows.ps1

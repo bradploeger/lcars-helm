@@ -34,6 +34,11 @@ function Shot($name) {
   $g = [System.Drawing.Graphics]::FromImage($i)
   $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
   $i.Save("$PWD\shots\$name.png")
+  # Also in the log, small, for whoever can only read that.
+  $small = New-Object System.Drawing.Bitmap $i, ([int]($b.Width / 1.6)), ([int]($b.Height / 1.6))
+  $m = New-Object System.IO.MemoryStream
+  $small.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+  "PICTURE $name $([Convert]::ToBase64String($m.ToArray()))"
 }
 if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe; Start-Sleep 8 }
 "explorer: $((Get-Process explorer -ErrorAction SilentlyContinue).Count)  screens: $([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { $_.Bounds })"
