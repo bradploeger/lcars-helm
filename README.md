@@ -12,15 +12,18 @@ Start button and the taskbar, and can start in place of `explorer.exe`.
 - **What Helm knows** shows everything it has learned, and forgets any of it. It is one file:
   `%APPDATA%\Helm\memory.json`. Helm blocks its own access to the internet.
 
-**Status: early.** It passes its tests on a pretend PC, with one and two screens. It has not been confirmed on a
-real Windows PC yet.
+**Status: early.** Every change runs on real Windows, with one and two screens and with scaling, in
+[GitHub Actions](.github/workflows/windows.yml). Taking the place of explorer.exe at sign-in has not been tried yet.
 
 ![LCARS Helm on two screens](docs/screens.png)
 
 ## Try it
 
 Unzip, and run `Helm.exe`. Windows may warn that it doesn't know the maker, because the program isn't signed.
-Setup > Leave Helm brings the taskbar back. If Helm is ever stuck, run `Back to Windows.cmd`.
+Setup > Leave Helm brings the taskbar back. So does ending Helm any other way. If Helm is ever stuck, run `Back to Windows.cmd`.
+
+`%APPDATA%\Helm\log.txt` notes what Helm did to the screen since it last started, for when something looks wrong.
+It stays on your PC, like everything else.
 
 ## In place of explorer.exe
 
@@ -45,6 +48,7 @@ Helm is drawn with HTML and CSS. Rules in `%APPDATA%\Helm\style.css` are applied
 - `app/main.js` windows and wiring, on Electron; `app/desktop.js` talks to the PC
 - `native/` the only part that is tied to Windows, in Rust
 - `e2e/run.mjs` uses all of Helm on a pretend PC. `npx electron . --pretend` lets you do it by hand, on any system
+- `e2e/windows.ps1` uses Helm on real Windows and fails if anything on the screen keeps changing
 - `package.sh` builds the Windows version
 
 ## Manifesto

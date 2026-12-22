@@ -1,12 +1,12 @@
 //! Windows on the screen, the taskbar, and the space that apps get.
 
-use crate::Fallible;
+use crate::{bars, log, shell, Fallible};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::{w, BOOL, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -18,6 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 static HELM: AtomicU32 = AtomicU32::new(0);
 static FRAMES: Mutex<Vec<isize>> = Mutex::new(vec![]);
 static REFIT: AtomicBool = AtomicBool::new(false);
+/// The windows that Helm moved, with how often it still may and since when that counts.
+static MOVES: Mutex<Option<HashMap<isize, (f32, Instant)>>> = Mutex::new(None);
 /// Windows just sent to another screen, to be fitted into the space there.
 static MOVED: Mutex<Vec<isize>> = Mutex::new(vec![]);
 static SPACES: Mutex<Vec<Space>> = Mutex::new(vec![]);
@@ -28,13 +30,28 @@ struct Space {
     /// Helm's name for the screen.
     screen: String,
     monitor: RECT,
-    /// What apps had before Helm.
-    before: RECT,
     space: RECT,
-    /// What Windows made of it.
-    got: RECT,
     /// Large windows fill the space. Otherwise they only stay clear of the edge.
     fill: bool,
+}
+
+/// Whether Helm may move or resize this window now. Another program can always want something else, and then
+/// Helm gives in instead of keeping it up: five times in a row, and after that once in 20 seconds.
+fn may_move(h: HWND, why: &str) -> bool {
+    let mut moves = MOVES.lock().unwrap();
+    let (left, since) = moves.get_or_insert_default().entry(h.0 as isize).or_insert((5.0, Instant::now()));
+    *left = (*left + since.elapsed().as_secs_f32() / 20.0).min(5.0);
+    *since = Instant::now();
+    let may = *left >= 1.0;
+    if may {
+        *left -= 1.0;
+        log(&format!("{why} {}", program(h).unwrap_or_default()));
+    }
+    may
+}
+
+pub fn text(r: RECT) -> String {
+    format!("{},{},{},{}", r.left, r.top, r.right, r.bottom)
 }
 
 fn hwnd(n: isize) -> HWND {
@@ -48,6 +65,15 @@ pub fn watch(helm: u32) {
     if HELM.swap(helm, Relaxed) != 0 {
         return;
     }
+    // When Helm is gone, however that happened, Windows gets everything back.
+    std::thread::spawn(move || unsafe {
+        if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, helm) {
+            WaitForSingleObject(process, INFINITE);
+            log("Helm is gone");
+            restore();
+            std::process::exit(0);
+        }
+    });
     std::thread::spawn(|| {
         let (mut told, mut front, mut known, mut stray) = (String::new(), 0, vec![], HashMap::new());
         loop {
@@ -202,8 +228,26 @@ pub fn set_frames(windows: Vec<isize>) {
 
 /// The frames lie behind every app.
 fn lower_frames() {
-    for &h in FRAMES.lock().unwrap().iter() {
-        let _ = unsafe { SetWindowPos(hwnd(h), Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    let frames = FRAMES.lock().unwrap().clone();
+    let mut order: Vec<HWND> = vec![];
+    unsafe extern "system" fn add(h: HWND, all: LPARAM) -> BOOL {
+        (*(all.0 as *mut Vec<HWND>)).push(h);
+        true.into()
+    }
+    let _ = unsafe { EnumWindows(Some(add), LPARAM(&mut order as *mut _ as isize)) };
+    let last_app = order.iter().rposition(|&h| counts(h));
+    for h in frames.into_iter().map(hwnd) {
+        // Chromium moves its windows along when the space for apps changes, but a frame covers its whole screen.
+        let mut r = RECT::default();
+        let whole = areas(unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }).map(|(all, _)| all);
+        if let (Some(all), Ok(())) = (whole, unsafe { GetWindowRect(h, &mut r) }) {
+            if all != r && may_move(h, "frame back") {
+                let _ = unsafe { SetWindowPos(h, None, all.left, all.top, all.right - all.left, all.bottom - all.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+            }
+        }
+        if order.iter().position(|&o| o == h) < last_app {
+            let _ = unsafe { SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+        }
     }
 }
 
@@ -235,25 +279,21 @@ fn space_of(h: HWND, spaces: &[Space]) -> Option<&Space> {
     spaces.iter().find(|s| s.monitor == monitor)
 }
 
-/// Holds the space that apps had before Helm on each screen, for as long as Helm has taken it.
+/// Is there while Helm has hidden the taskbar, and says whether explorer.exe should show it all the time again.
 fn note() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Helm").join("taskbar.json")
 }
 
-/// Sets the space for apps on the screen that `r` is on, and returns what Windows made of it.
-fn set_work_area(mut r: RECT) -> windows::core::Result<RECT> {
-    let asked = r;
-    unsafe {
-        SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut r as *mut _ as _), Default::default())?;
-    }
-    Ok(areas_at(&asked).map_or(asked, |(_, work)| work))
-}
-
-/// Tells every window. That waits for answers, so it happens on the side and skips windows that hang.
+/// Tells every window about a new space. That waits for answers, so it happens on the side and skips windows that hang.
 fn tell_work_area() {
     std::thread::spawn(|| unsafe {
         SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 200, None);
     });
+}
+
+/// Without explorer.exe, nobody else decides about the space, so Helm sets it.
+fn set_work_area(mut r: RECT) -> windows::core::Result<()> {
+    unsafe { SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut r as *mut _ as _), Default::default()) }
 }
 
 fn taskbars() -> Vec<HWND> {
@@ -278,48 +318,45 @@ pub fn take_space(wanted: &[Value]) -> Fallible<()> {
         if space.right - space.left < 200 || space.bottom - space.top < 150 {
             return Err("the screen is too small".into());
         }
-        let (monitor, work) = areas_at(&space).ok_or("the screen is gone")?;
-        let before = held.iter().find(|s| s.monitor == monitor).map_or(work, |s| s.before);
+        let (monitor, _) = areas_at(&space).ok_or("the screen is gone")?;
         let screen = w["screen"].as_str().unwrap_or_default().to_string();
-        spaces.push(Space { screen, monitor, before, space, got: work, fill: w["fill"].as_bool().unwrap_or(true) });
+        spaces.push(Space { screen, monitor, space, fill: w["fill"].as_bool().unwrap_or(true) });
     }
-    // Written first, so that a crash halfway can be put right.
-    let note = note();
-    std::fs::create_dir_all(note.parent().unwrap())?;
-    let before: Vec<_> = spaces.iter().map(|s| [s.before.left, s.before.top, s.before.right, s.before.bottom]).collect();
-    std::fs::write(note, json!(before).to_string())?;
-    for s in &mut spaces {
-        s.got = set_work_area(s.space)?;
+    if shell::explorer_running() {
+        if held.is_empty() {
+            // Written first, so that a crash halfway can be put right.
+            let hides = bars::taskbar_hides();
+            std::fs::create_dir_all(note().parent().unwrap())?;
+            std::fs::write(note(), json!({ "show": !hides }).to_string())?;
+            if !hides {
+                bars::hide_taskbar(true);
+            }
+        }
+        bars::reserve(spaces.iter().map(|s| (s.monitor, s.space)).collect());
+    } else {
+        for s in &spaces {
+            set_work_area(s.space)?;
+        }
+        tell_work_area();
+    }
+    for s in &spaces {
+        log(&format!("screen {} space {} got {}", text(s.monitor), text(s.space), areas_at(&s.space).map_or(String::new(), |(_, work)| text(work))));
     }
     *held = spaces;
     REFIT.store(true, Relaxed);
-    tell_work_area();
     Ok(())
 }
 
-/// Undoes what explorer.exe or a screen change did to the frames, and fits windows into the spaces.
+/// Keeps the taskbars and the frames in their place, and fits windows into the spaces.
 fn keep_spaces(all: &[isize], mut new: Vec<isize>, stray: &mut HashMap<isize, (RECT, u8)>) {
-    let mut held = SPACES.lock().unwrap();
-    if held.is_empty() {
+    let spaces = SPACES.lock().unwrap().clone();
+    if spaces.is_empty() {
         return;
     }
     for bar in taskbars() {
-        if unsafe { IsWindowVisible(bar) }.as_bool() {
+        if unsafe { IsWindowVisible(bar) }.as_bool() && may_move(bar, "hide taskbar of") {
             let _ = unsafe { ShowWindow(bar, SW_HIDE) };
         }
-    }
-    let mut changed = false;
-    for s in held.iter_mut() {
-        if areas_at(&s.space).is_some_and(|(_, work)| work != s.got) {
-            s.got = set_work_area(s.space).unwrap_or(s.got);
-            changed = true;
-        }
-    }
-    let spaces = held.clone();
-    drop(held);
-    if changed {
-        tell_work_area();
-        REFIT.store(true, Relaxed);
     }
     lower_frames();
     let moved = std::mem::take(&mut *MOVED.lock().unwrap());
@@ -329,9 +366,10 @@ fn keep_spaces(all: &[isize], mut new: Vec<isize>, stray: &mut HashMap<isize, (R
         stray.clear();
         new = all.to_vec();
     }
+    MOVES.lock().unwrap().get_or_insert_default().retain(|&h, _| unsafe { IsWindow(Some(hwnd(h))) }.as_bool());
     for h in new {
         if let Some(s) = space_of(hwnd(h), &spaces) {
-            fit(hwnd(h), s, again);
+            fit(hwnd(h), s);
         }
     }
     // A maximized window that ignores the space for over a second is placed by hand, once.
@@ -344,7 +382,7 @@ fn keep_spaces(all: &[isize], mut new: Vec<isize>, stray: &mut HashMap<isize, (R
         }
         match *times {
             0..=3 => *times = if strays(hwnd(h), s) { *times + 1 } else { 0 },
-            4 => {
+            4 if may_move(hwnd(h), "too large") => {
                 let _ = unsafe { ShowWindowAsync(hwnd(h), SW_RESTORE) };
                 *times = 5;
             }
@@ -379,34 +417,24 @@ fn can_fill(h: HWND) -> bool {
     style & WS_MAXIMIZEBOX.0 != 0 && style & WS_THICKFRAME.0 != 0
 }
 
-/// Large windows fill the space. Small ones are moved into it.
-fn fit(h: HWND, s: &Space, again: bool) {
+/// Large windows fill the space. Small ones are moved into it. Windows itself looks after maximized ones.
+fn fit(h: HWND, s: &Space) {
     let space = s.space;
     unsafe {
         let mut r = RECT::default();
-        if IsIconic(h).as_bool() || GetWindowRect(h, &mut r).is_err() || r == s.monitor {
-            return;
-        }
-        if IsZoomed(h).as_bool() {
-            // Windows does not always resize a full window when the space changes.
-            if again && off(r, space) {
-                let _ = ShowWindowAsync(h, SW_RESTORE);
-                let _ = ShowWindowAsync(h, SW_MAXIMIZE);
-            }
+        if IsIconic(h).as_bool() || GetWindowRect(h, &mut r).is_err() || r == s.monitor || IsZoomed(h).as_bool() {
             return;
         }
         let (w, t) = (r.right - r.left, r.bottom - r.top);
         if s.fill && can_fill(h) && w * 2 > space.right - space.left && t * 2 > space.bottom - space.top {
-            // When Windows does not go along with the space, Helm places large windows itself.
-            if s.got != space {
-                return place(h, space);
+            if may_move(h, "fill") {
+                let _ = ShowWindowAsync(h, SW_MAXIMIZE);
             }
-            let _ = ShowWindowAsync(h, SW_MAXIMIZE);
             return;
         }
         let x = r.left.min(space.right - w).max(space.left);
         let y = r.top.min(space.bottom - t).max(space.top);
-        if (x, y) != (r.left, r.top) {
+        if (x, y) != (r.left, r.top) && may_move(h, "move inside") {
             let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         }
     }
@@ -442,30 +470,33 @@ pub fn send_to(window: isize, screen: &str) -> Fallible<()> {
     Ok(())
 }
 
-/// Puts the taskbars and the space for apps back, also after a crash.
+/// Gives the taskbars and the space back, also after a crash.
 pub fn restore() {
-    SPACES.lock().unwrap().clear();
-    let Ok(text) = std::fs::read_to_string(note()) else { return };
-    for bar in taskbars() {
-        let _ = unsafe { ShowWindow(bar, SW_SHOWNA) };
+    let taken = !std::mem::take(&mut *SPACES.lock().unwrap()).is_empty();
+    let note = std::fs::read_to_string(note()).ok();
+    if !taken && note.is_none() {
+        return;
     }
-    // Helm 0.1 only noted the main screen.
-    let before: Vec<[i32; 4]> = serde_json::from_str(&text).or_else(|_| serde_json::from_str(&text).map(|one| vec![one])).unwrap_or_default();
-    let there = monitors();
-    let mut spaces = vec![];
-    for [left, top, right, bottom] in before {
-        let r = RECT { left, top, right, bottom };
-        // A screen that is gone has nothing to put back.
-        let Some((monitor, _)) = areas_at(&r) else { continue };
-        if there.iter().any(|m| m.left <= left && m.top <= top && m.right >= right && m.bottom >= bottom) && set_work_area(r).is_ok() {
-            spaces.push(Space { screen: String::new(), monitor, before: r, space: r, got: r, fill: false });
+    if shell::explorer_running() {
+        if taken {
+            bars::reserve(vec![]);
+        }
+        // Helm 0.2 left a list here, and only ever ran where the taskbar was shown.
+        let show = note.is_some_and(|n| serde_json::from_str::<Value>(&n).is_ok_and(|n| n["show"].as_bool().unwrap_or(true)));
+        if show {
+            bars::hide_taskbar(false);
+        }
+        for bar in taskbars() {
+            let _ = unsafe { ShowWindow(bar, SW_SHOWNA) };
+        }
+    } else {
+        for all in monitors() {
+            let _ = set_work_area(all);
         }
     }
+    // Explorer.exe answers this by working out the space again.
     tell_work_area();
-    for (h, ..) in open_windows() {
-        if let Some(s) = space_of(hwnd(h), &spaces) {
-            fit(hwnd(h), s, true);
-        }
-    }
-    let _ = std::fs::remove_file(note());
+    std::thread::sleep(Duration::from_millis(500));
+    log("everything is given back");
+    let _ = std::fs::remove_file(self::note());
 }

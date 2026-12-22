@@ -12,7 +12,8 @@ export class WindowsDesktop extends EventEmitter {
 
   constructor(file) {
     super();
-    this.#program = spawn(file, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    // Detached, since Windows would otherwise end it together with a Helm that crashes, before it can put things back.
+    this.#program = spawn(file, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, detached: true });
     this.#program.on('error', (e) => this.#end(e));
     this.#program.on('exit', () => this.#end(new Error('helm-native stopped')));
     this.#program.stdin.on('error', () => {});
