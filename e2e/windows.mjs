@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { _electron } from 'playwright-core';
 
 const helm = await _electron.launch({ args: ['.'] });
-fs.writeFileSync('shots/pid.txt', String(helm.process().pid));
+fs.writeFileSync('shots/pid.txt', String(await helm.evaluate(() => process.pid)));
 helm.context().setDefaultTimeout(5000);
 const wait = (s) => new Promise((r) => setTimeout(r, s * 1000));
 const say = (text) => fs.appendFileSync('shots/presses.txt', `${new Date().toISOString()} ${text}\n`);
