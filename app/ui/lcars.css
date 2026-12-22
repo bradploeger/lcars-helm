@@ -1,0 +1,24 @@
+/* Colors, type and the shapes that both windows share. A style.css in Helm's folder is applied after this. */
+
+@font-face { font-family: Antonio; src: url(antonio.ttf); font-weight: 100 700; }
+
+:root { --main: #ff9900; --second: #cc99cc; --light: #ffcc66; --ink: #ff9900; --b0: #ff9900; --b1: #ffcc99; --b2: #cc99cc; --b3: #9999ff; --b4: #dd7766; --b5: #ffcc66; --size: 20px; }
+:root[data-palette=sovereign] { --main: #6699ff; --second: #99aadd; --light: #ddeeff; --ink: #99ccff; --b0: #6699ff; --b1: #99ccff; --b2: #99aadd; --b3: #bbccee; --b4: #e7a34a; --b5: #77bbcc; }
+:root[data-palette=intrepid] { --main: #99ccaa; --second: #cc99bb; --light: #ffdd99; --ink: #ffcc88; --b0: #99ccaa; --b1: #ffcc88; --b2: #cc99bb; --b3: #88bbcc; --b4: #e59866; --b5: #bbaadd; }
+:root[data-palette=california] { --main: #ffaa44; --second: #ffcc99; --light: #ffeecc; --ink: #ffaa44; --b0: #ffaa44; --b1: #ffeecc; --b2: #ff9911; --b3: #ffcc99; --b4: #ff7700; --b5: #dd6611; }
+:root[data-palette=constitution] { --main: #9fa5bd; --second: #7a82a0; --light: #e7432a; --ink: #c3c9dd; --b0: #9fa5bd; --b1: #37a6d1; --b2: #7a82a0; --b3: #6ec6e0; --b4: #e7432a; --b5: #d5dae8; }
+:root[data-palette=defiant] { --main: #6666ff; --second: #9999cc; --light: #ff9966; --ink: #9999ff; --b0: #6666ff; --b1: #9999cc; --b2: #a0a0a8; --b3: #9999ff; --b4: #cc6666; --b5: #ff9966; }
+:root[data-palette=redalert] { --main: #ff5544; --second: #ff9988; --light: #ffffff; --ink: #ff7766; --b0: #ff5544; --b1: #ff9988; --b2: #ffccc4; --b3: #ff7755; --b4: #e8e0dd; --b5: #ee8877; }
+
+* { box-sizing: border-box; min-width: 0; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+body { color: var(--ink); font: 400 var(--size)/1.35 Antonio, 'Arial Narrow', sans-serif; text-transform: uppercase; user-select: none; cursor: default; }
+[hidden] { display: none !important; }
+
+button { appearance: none; border: 0; margin: 0; padding: 0 16px; color: #000; background: var(--color, var(--main)); font: 500 var(--size)/1.2 Antonio, 'Arial Narrow', sans-serif; text-transform: inherit; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button:hover { filter: brightness(1.15); }
+button:active { background: #fff; }
+button:focus-visible { outline: 3px solid #fff; outline-offset: -5px; box-shadow: inset 0 0 0 7px #000; }
+button:disabled { opacity: .3; filter: none; }
+.pill { height: calc(var(--size) + 24px); padding: 0 24px; border-radius: 100px; }
+.c0 { --color: var(--b0); } .c1 { --color: var(--b1); } .c2 { --color: var(--b2); } .c3 { --color: var(--b3); } .c4 { --color: var(--b4); } .c5 { --color: var(--b5); }

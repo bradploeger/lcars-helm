@@ -1,0 +1,57 @@
+/* The frame around the apps. engine/layout.js uses the same sizes to give apps their space. */
+
+:root { --rail: calc(110px + var(--size) * 3); --near: left; }
+#frame, #slim { position: fixed; inset: 0; }
+#frame > * { position: absolute; }
+
+#corner { left: 12px; top: 12px; width: var(--rail); height: 64px; background: var(--light); padding: 0 14px 8px; display: flex; align-items: flex-end; justify-content: flex-end; }
+
+/* An elbow is a block with one round corner, and a square of the same color with a round bite taken out. */
+.elbow { left: 12px; width: var(--rail); }
+.elbow.upper { top: 82px; height: 114px; background: var(--main); border-radius: 0 0 0 70px; }
+.elbow.lower { top: 202px; height: 80px; background: var(--second); border-radius: 70px 0 0 0; }
+.elbow::after { content: ''; position: absolute; left: calc(100% - 1px); width: 41px; height: 41px; }
+.elbow.upper::after { bottom: 23px; background: radial-gradient(circle at 100% 0, #000 40px, var(--main) 40.7px); }
+.elbow.lower::after { top: 23px; background: radial-gradient(circle at 100% 100%, #000 40px, var(--second) 40.7px); }
+
+.bar { left: calc(12px + var(--rail) - 1px); right: 0; height: 24px; display: flex; gap: 6px; }
+.bar.upper { top: 172px; }
+.bar.lower { top: 202px; }
+.bar i { flex: 5; background: var(--main); }
+.bar.lower i { background: var(--second); }
+.bar i:nth-child(2) { flex: 1; background: var(--light); }
+.bar i:nth-child(3) { flex: 7; background: var(--main); }
+.bar.lower i:nth-child(3) { flex: 4; }
+.bar i:nth-child(4) { flex: 2; background: var(--second); }
+
+#rail { left: 12px; top: 288px; bottom: 12px; width: var(--rail); display: flex; flex-direction: column; gap: 6px; }
+#rail button { flex: var(--weight) 1 0px; min-height: calc(var(--size) + 14px); padding: 0 14px 6px; display: flex; align-items: flex-end; justify-content: flex-end; transition: flex-grow .6s; }
+#rail button span { overflow: hidden; text-overflow: ellipsis; }
+#rail button.open::before { content: ''; align-self: stretch; width: 8px; margin: 0 auto -6px -14px; background: #000; border-left: 2px solid var(--color); border-right: 0; }
+#rail button.current { background: #fff; }
+
+header { left: calc(12px + var(--rail) + 40px); right: 12px; top: 12px; height: 152px; display: flex; gap: 28px; justify-content: space-between; }
+#offers { flex: 1; display: grid; align-content: start; row-gap: 5px; }
+#offers > div:not(.pills) { font-size: 16px; line-height: 20px; color: var(--second); }
+.pills { display: flex; gap: 8px; height: 44px; }
+.pills button { flex: 0 1 260px; height: 44px; font-size: min(var(--size), 24px); }
+#time { flex: none; text-align: right; line-height: 1.3; color: var(--second); font-size: 20px; }
+#time b { display: block; font-weight: 500; font-size: 58px; line-height: 1.1; color: var(--ink); }
+#time span { display: block; }
+
+footer { left: calc(12px + var(--rail) + 40px); right: 12px; bottom: 12px; height: 44px; display: flex; align-items: center; gap: 8px; }
+footer .pill { flex: none; height: 44px; font-size: min(var(--size), 26px); }
+#message { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+#slim { width: 28px; background: var(--main); border-radius: 0 28px 28px 0; }
+
+/* On the right: turn the whole frame over, then turn the words back. */
+.right #frame { transform: scaleX(-1); }
+.right #corner, .right #rail span, .right #time, .right #message, .right .pills button, .right footer .pill, .right #offers > div:not(.pills) { transform: scaleX(-1); }
+.right #time { text-align: left; }
+.right #message { text-align: right; }
+.right #offers > div:not(.pills) { text-align: right; }
+.right #corner { justify-content: flex-start; }
+.right #slim { left: auto; right: 0; border-radius: 28px 0 0 28px; }
+
+@media (prefers-reduced-motion: reduce) { #rail button { transition: none; } }

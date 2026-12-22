@@ -1,0 +1,28 @@
+/* Helm's own pages. They open in the space where apps are, never as a pop-up. */
+
+body { display: flex; flex-direction: column; padding: 4px 0 0; }
+header { flex: none; padding-right: 8px; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+h1 { margin: 0; font-size: calc(var(--size) + 16px); font-weight: 500; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#tabs { display: flex; flex: none; gap: 6px; }
+#tabs button { border-radius: 0; height: calc(var(--size) + 16px); }
+#tabs button:first-child { border-radius: 100px 0 0 100px; padding-left: 28px; }
+#tabs button:last-child { border-radius: 0 100px 100px 0; padding-right: 28px; }
+#tabs [aria-current] { background: #fff; }
+
+main { flex: 1; min-height: 0; margin-top: 16px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--second) #000; }
+#query { height: calc(var(--size) * 2 + 12px); font-size: calc(var(--size) * 1.7); line-height: 1.2; color: #fff; white-space: pre; }
+#query.empty { color: var(--second); }
+#query:not(.empty)::after { content: ''; display: inline-block; width: 14px; height: .9em; margin-left: 4px; vertical-align: -.08em; background: var(--main); }
+#keys { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; }
+#keys button { flex: 1 0 20px; max-width: 64px; height: calc(var(--size) + 16px); padding: 0; text-align: center; }
+#keys button.wide { flex: none; max-width: none; padding: 0 14px; }
+#found { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(180px + var(--size) * 5), 1fr)); gap: 8px; padding-bottom: 8px; }
+
+section { margin-bottom: 26px; max-width: 1000px; }
+h2 { margin: 0 0 8px; font-size: calc(var(--size) + 4px); font-weight: 500; }
+p { margin: 0 0 12px; color: #fff; max-width: 60ch; text-transform: none; font-size: calc(var(--size) + 1px); letter-spacing: .01em; }
+.row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; color: #fff; }
+.row span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .pill { flex: none; height: calc(var(--size) + 12px); padding: 0 18px; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.choices [aria-pressed=true] { background: #fff; }

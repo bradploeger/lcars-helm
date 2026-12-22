@@ -1,0 +1,5 @@
+Helm uses:
+
+Antonio, the typeface, under the SIL Open Font License. See resources/app/app/ui/antonio-OFL.txt.
+Electron and Chromium. See LICENSE and LICENSES.chromium.html.
+The Rust crates windows, serde_json and what they need, under MIT or Apache-2.0.

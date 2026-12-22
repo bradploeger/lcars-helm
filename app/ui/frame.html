@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Helm</title>
+<link rel="stylesheet" href="lcars.css">
+<link rel="stylesheet" href="frame.css">
+</head>
+<body>
+<button id="slim" aria-label="Bring the frame back" hidden></button>
+<div id="frame">
+  <button id="corner">Helm</button>
+  <div class="elbow upper"></div>
+  <div class="bar upper"><i></i><i></i><i></i><i></i></div>
+  <div class="bar lower"><i></i><i></i><i></i><i></i></div>
+  <div class="elbow lower"></div>
+  <nav id="rail" aria-label="Your apps"></nav>
+  <header>
+    <div id="offers">
+      <div id="next-title"></div>
+      <div id="next" class="pills"></div>
+      <div id="open-title">Open now</div>
+      <div id="open" class="pills"></div>
+    </div>
+    <div id="time"><b id="clock"></b><span id="date"></span><span id="battery"></span></div>
+  </header>
+  <footer>
+    <div id="message" role="status"></div>
+    <button id="wrong" class="pill c4" hidden>Not what I meant</button>
+    <button id="find" class="pill c3">Find</button>
+    <button id="clear" class="pill c5">Clear the frame</button>
+  </footer>
+</div>
+<script src="frame.js"></script>
+</body>
+</html>
