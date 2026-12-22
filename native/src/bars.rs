@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The screen and the part of it for apps, for every screen. The answer comes when explorer.exe has been told.
 type Order = (Vec<(RECT, RECT)>, Sender<()>);
-type Bars = HashMap<(i32, i32, u32), HWND>;
+type Bars = HashMap<(i32, i32, u32), (HWND, RECT)>;
 
 /// Takes the edges around these spaces, and gives back all others.
 pub fn reserve(spaces: Vec<(RECT, RECT)>) {
@@ -59,7 +59,7 @@ fn arrange(bars: &mut Bars, spaces: &[(RECT, RECT)]) {
         ];
         wanted.extend(edges.into_iter().filter(|(_, r)| r.right > r.left && r.bottom > r.top).map(|(edge, r)| ((m.left, m.top, edge), r)));
     }
-    bars.retain(|key, h| {
+    bars.retain(|key, (h, _)| {
         let keep = wanted.contains_key(key);
         if !keep {
             unsafe {
@@ -71,14 +71,15 @@ fn arrange(bars: &mut Bars, spaces: &[(RECT, RECT)]) {
     });
     for (key, rc) in wanted {
         let h = match bars.get(&key) {
-            Some(&h) => h,
+            Some((_, before)) if *before == rc => continue,
+            Some(&(h, _)) => h,
             None => {
                 let Ok(h) = (unsafe { CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), None, WS_POPUP, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, None, None, None, None) }) else { continue };
                 unsafe { SHAppBarMessage(ABM_NEW, &mut data(h)) };
-                bars.insert(key, h);
                 h
             }
         };
+        bars.insert(key, (h, rc));
         let mut d = APPBARDATA { uEdge: key.2, rc, ..data(h) };
         unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
         crate::log(&format!("edge {} asked {} got {}", key.2, crate::desk::text(rc), crate::desk::text(d.rc)));

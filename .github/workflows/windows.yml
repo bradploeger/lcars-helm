@@ -7,7 +7,9 @@ jobs:
   desktop:
     strategy:
       fail-fast: false
-      matrix: { screens: [1, 2] }
+      matrix:
+        include: [{ screens: 1, scale: '0' }, { screens: 2, scale: '0 0' }, { screens: 2, scale: '1 0' }, { screens: 1, scale: '1' }]
+    name: 'screens ${{ matrix.screens }} scale ${{ matrix.scale }}'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -21,7 +23,8 @@ jobs:
       - run: powershell -ExecutionPolicy Bypass -File e2e/second-screen.ps1
         if: matrix.screens == 2
         env: { GITHUB_TOKEN: '${{ github.token }}' }
+      - run: powershell -ExecutionPolicy Bypass -File e2e/scale.ps1 ${{ matrix.scale }}
       - run: powershell -ExecutionPolicy Bypass -File e2e/windows.ps1 -Screens ${{ matrix.screens }}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: 'windows-${{ matrix.screens }}', path: shots/ }
+        with: { name: 'windows ${{ matrix.screens }} ${{ matrix.scale }}', path: shots/ }

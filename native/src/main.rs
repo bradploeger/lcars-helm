@@ -18,6 +18,7 @@ use std::fs::File;
 use std::io::{BufRead, Write};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+use windows::Win32::UI::HiDpi::*;
 
 pub type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -49,6 +50,8 @@ pub fn log(text: &str) {
 }
 
 fn main() {
+    // Without this, Windows gives made-up positions on screens with scaling.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     match std::env::args().nth(1).as_deref() {
         Some("shell") => shell::watch(),
         Some("restore") => {

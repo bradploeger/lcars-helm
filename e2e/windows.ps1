@@ -18,7 +18,7 @@ public static class Look {
   [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, EachScreen e, IntPtr x);
   [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref Info i);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool draw);
-  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
   /** Every screen, with the part of it that apps get. */
   public static List<string> Screens() {
     var all = new List<string>();
@@ -38,7 +38,7 @@ public static class Look {
   }
 }
 '@
-[Look]::SetProcessDPIAware() | Out-Null
+[Look]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null
 New-Item -ItemType Directory -Force shots | Out-Null
 function Shot($name) {
   $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
