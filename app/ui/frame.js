@@ -46,6 +46,9 @@ onState((s) => {
 
   $('message').textContent = s.message;
   $('wrong').hidden = !s.canTakeBack;
+  $('send').hidden = !s.send;
+  $('send').disabled = !s.send?.can;
+  $('send').textContent = s.send ? `To the ${s.send.name}` : '';
   $('battery').textContent = s.battery === null ? '' : `Battery ${s.battery}%`;
 });
 
@@ -60,5 +63,6 @@ setInterval(tick, 1000);
 $('corner').onclick = () => send('view', 'knows');
 $('find').onclick = () => send('view', 'find');
 $('wrong').onclick = () => send('wrong');
+$('send').onclick = () => send('send');
 $('clear').onclick = $('slim').onclick = () => send('slim');
 send('ready');

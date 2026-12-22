@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Engine } from '../app/engine/engine.js';
 import { emptyMemory, MemoryFile } from '../app/engine/memory.js';
-import { viewer } from '../app/engine/layout.js';
+import { screenNames, viewer } from '../app/engine/layout.js';
 
 const APPS = ['Firefox', 'Notepad', 'File Explorer', 'Settings', 'Paint', 'Android Studio', 'Android Device Manager', 'Thunderbird'].map((name) => ({ id: `app:${name}`, name }));
 
@@ -18,11 +18,12 @@ function setup({ memory = null, room = 9 } = {}) {
       pc.log.push(`open ${id}`);
       if (id.startsWith('app:')) {
         const name = id.slice(4);
-        pc.windows.unshift({ handle: pc.handle++, title: `${name} window`, exe: `${name.toLowerCase().replaceAll(' ', '')}.exe` });
+        pc.windows.unshift({ handle: pc.handle++, title: `${name} window`, exe: `${name.toLowerCase().replaceAll(' ', '')}.exe`, screen: pc.opensOn });
       }
     },
     async stop(id) { pc.log.push(`stop ${id}`); return id === 'sys:shutdown'; },
     async show(h) { pc.log.push(`show ${h}`); pc.windows.sort((a, b) => (b.handle === h) - (a.handle === h)); },
+    async move(h, screen) { pc.log.push(`move ${h} ${screen}`); pc.windows.find((w) => w.handle === h).screen = screen; },
     async close(h) { pc.log.push(`close ${h}`); pc.windows = pc.windows.filter((w) => w.handle !== h); },
   };
   const engine = new Engine({ desktop, memory, save: () => {}, now: () => pc.time });
@@ -203,4 +204,103 @@ test('the space for apps stays on the screen, on either side', () => {
     const v = viewer({ width, height, side, textSize: 20, slim });
     assert.ok(v.x >= 0 && v.y >= 0 && v.x + v.width <= width && v.y + v.height <= height, JSON.stringify(v));
   }
+});
+
+const TWO = [{ id: 'a', name: 'main screen' }, { id: 'b', name: 'right screen' }];
+function twoScreens() {
+  const s = setup();
+  s.pc.opensOn = 'a';
+  s.engine.setScreens(TWO);
+  /** Moves a window the way a user does, some time after it opened. */
+  s.pc.drag = (title, to) => {
+    s.pc.look();
+    s.pc.time += 5000;
+    const w = s.pc.windows.find((x) => x.title.startsWith(title));
+    s.pc.windows.sort((a, b) => (b === w) - (a === w));
+    w.screen = to;
+    s.pc.look();
+  };
+  return s;
+}
+
+test('an app opens on the screen where it was pressed, until it is moved', async () => {
+  const { engine, pc } = twoScreens();
+  engine.screen = 'b';
+  await pc.press('Notepad');
+  assert.equal(pc.windows[0].screen, 'b');
+  assert.deepEqual(engine.memory.homes, {}); // Helm moving it is not the user moving it
+  pc.look();
+  pc.drag('Notepad', 'a');
+  assert.deepEqual(engine.memory.homes, { 'notepad.exe': 'a' });
+  await pc.press('Firefox');
+  pc.windows = [];
+  pc.look();
+  pc.opensOn = 'b';
+  await pc.press('Notepad');
+  assert.equal(pc.windows[0].screen, 'a');
+  engine.forgetHome('notepad.exe');
+  assert.deepEqual(engine.memory.homes, {});
+});
+
+test('screens that come and go teach nothing, and apps return to theirs', async () => {
+  const { engine, pc } = twoScreens();
+  await pc.press('Notepad');
+  pc.drag('Notepad', 'b');
+  pc.time += 60000;
+  const w = pc.windows[0];
+  w.screen = null; // the screen is unplugged
+  pc.look();
+  engine.setScreens(TWO.slice(0, 1));
+  w.screen = 'a';
+  pc.look();
+  pc.time += 60000;
+  pc.look();
+  assert.deepEqual(engine.memory.homes, { 'notepad.exe': 'b' });
+  engine.setScreens(TWO);
+  assert.equal(w.screen, 'b');
+});
+
+test('a screen that goes too fast to notice teaches nothing either', async () => {
+  const { engine, pc } = twoScreens();
+  await pc.press('Notepad');
+  pc.drag('Notepad', 'b');
+  pc.time += 60000;
+  engine.screensChange();
+  pc.windows[0].screen = 'a';
+  pc.look();
+  assert.deepEqual(engine.memory.homes, { 'notepad.exe': 'b' });
+});
+
+test('an app with windows on both screens has no one place', async () => {
+  const { engine, pc } = twoScreens();
+  await pc.press('Notepad');
+  pc.windows.push({ ...pc.windows[0], handle: 99, title: 'Second' });
+  pc.drag('Second', 'b');
+  assert.deepEqual(engine.memory.homes, {});
+});
+
+test('each screen has its own app in use, and what comes after it', async () => {
+  const { engine, pc } = twoScreens();
+  for (let i = 0; i < 2; i++) { await pc.press('Notepad'); await pc.press('Paint'); await pc.pick('Paint'); }
+  await pc.press('Firefox');
+  pc.drag('Notepad', 'b');
+  await pc.press('Firefox');
+  assert.equal(engine.currentOn('a').name, 'Firefox');
+  assert.equal(engine.currentOn('b').name, 'Notepad');
+  assert.deepEqual(engine.next(4, 'b').map((e) => e.name), ['Paint']);
+});
+
+test('an app can be sent to the other screen', async () => {
+  const { engine, pc } = twoScreens();
+  await pc.press('Notepad');
+  await engine.sendOver('a');
+  assert.equal(pc.windows[0].screen, 'b');
+  assert.equal(engine.memory.homes['notepad.exe'], 'b');
+  assert.match(engine.message, /Notepad opens on the right screen/);
+});
+
+test('screens are named by where they are', () => {
+  const at = (id, x, y) => ({ id, bounds: { x, y, width: 1920, height: 1080 } });
+  const main = at(1, 0, 0);
+  assert.deepEqual(screenNames([main, at(2, -1920, 100), at(3, 0, -1080), at(4, 1920, 0)], main), ['main screen', 'left screen', 'upper screen', 'right screen']);
 });

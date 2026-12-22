@@ -57,19 +57,27 @@ export class WindowsDesktop extends EventEmitter {
   stop(entry) { return this.ask('stop', { entry }); }
   show(window) { return this.ask('show', { window }); }
   close(window) { return this.ask('close', { window }); }
+  move(window, screen) { return this.ask('move', { window, screen }); }
 }
 
 const PRETEND = ['Android Studio', 'Calculator', 'Calendar', 'File Explorer', 'Firefox', 'Inkscape', 'Microsoft Edge', 'Notepad', 'Paint', 'Photos', 'Settings', 'Spotify', 'Terminal', 'Thunderbird', 'Visual Studio Code'];
 
 export class PretendDesktop extends EventEmitter {
   #windows = [];
+  #screens = [];
   #count = 0;
 
   #tell() {
-    this.emit('state', { windows: [...this.#windows], front: this.#windows[0]?.handle ?? 0, battery: 82 });
+    this.emit('state', { windows: this.#windows.map((w) => ({ ...w })), front: this.#windows[0]?.handle ?? 0, battery: 82 });
   }
 
-  async ask(what) {
+  async ask(what, details) {
+    if (what === 'space') {
+      // Like Windows, bring everything from a screen that is gone to the main one.
+      this.#screens = details.spaces.map((s) => s.screen);
+      for (const w of this.#windows) if (!this.#screens.includes(w.screen)) w.screen = this.#screens[0];
+      this.#tell();
+    }
     if (what === 'hello') {
       setTimeout(() => this.#tell());
       return { explorer: true, installed: false };
@@ -79,7 +87,7 @@ export class PretendDesktop extends EventEmitter {
 
   async open(id) {
     if (!id.startsWith('app:')) return;
-    this.#windows.unshift({ handle: ++this.#count, title: id.slice(4), exe: `${id.slice(4).toLowerCase()}.exe` });
+    this.#windows.unshift({ handle: ++this.#count, title: id.slice(4), exe: `${id.slice(4).toLowerCase()}.exe`, screen: this.#screens[0], small: false });
     this.#tell();
   }
 
@@ -92,6 +100,12 @@ export class PretendDesktop extends EventEmitter {
 
   async close(handle) {
     this.#windows = this.#windows.filter((w) => w.handle !== handle);
+    this.#tell();
+  }
+
+  async move(handle, screen) {
+    const w = this.#windows.find((x) => x.handle === handle);
+    if (w) w.screen = screen;
     this.#tell();
   }
 

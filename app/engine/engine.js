@@ -24,12 +24,13 @@ const SECOND = 1000;
 const DAY = 86400 * SECOND;
 const CLOSE_WITHIN = 30 * SECOND;
 const LEARN_WITHIN = 20 * SECOND;
+const PLACE_WITHIN = 10 * SECOND;
 
 const isSystem = (id) => id.startsWith('sys:');
 
 export class Engine {
   /**
-   * @param desktop { open(id), stop(id), show(window), close(window) }, each returning a promise
+   * @param desktop { open(id), stop(id), show(window), close(window), move(window, screen) }, each returning a promise
    * @param memory what was saved, or null on the first day
    */
   constructor({ desktop, memory, save, now = Date.now, onLeave = () => {} }) {
@@ -43,6 +44,10 @@ export class Engine {
     this.asking = false;
     this.last = null;
     this.room = 9;
+    this.screens = []; // { id, name }, the main one first
+    this.screen = null; // the one being pressed on
+    this.seen = new Map(); // window handle to { screen, since }
+    this.sent = new Map(); // window handle to { to, at }, for moves that Helm itself asked for
   }
 
   setApps(apps) {
@@ -87,10 +92,22 @@ export class Engine {
     return fits.length === 1 ? fits[0] : undefined;
   }
 
+  /** The window in use on a screen. When the one in front is on another screen, that is the topmost one here. */
+  topOn(screen) {
+    const front = this.windows.find((w) => w.handle === this.front);
+    if (this.screens.length < 2 || !screen || (front && (front.screen ?? screen) === screen)) return front;
+    return this.windows.find((w) => w.screen === screen && !w.small);
+  }
+
+  /** The segment of the app in use on a screen. */
+  currentOn(screen) {
+    const w = this.topOn(screen);
+    return w && this.#spotOf(w);
+  }
+
   /** The segment of the app in use. */
   get current() {
-    const w = this.windows.find((x) => x.handle === this.front);
-    return w && this.#spotOf(w);
+    return this.currentOn(this.screen);
   }
 
   isOpen(spot) {
@@ -106,8 +123,8 @@ export class Engine {
   }
 
   /** What usually comes after the app in use. Twice makes a habit. */
-  next(count) {
-    const from = this.current?.id;
+  next(count, screen = this.screen) {
+    const from = this.currentOn(screen)?.id;
     return Object.entries(this.memory.next[from] ?? {})
       .filter(([to, n]) => n >= 2 && to !== from)
       .sort((a, b) => b[1] - a[1])
@@ -164,10 +181,11 @@ export class Engine {
 
     const context = this.current?.id;
     const press = {
-      source, entry, spot, context, at: this.now(), before: new Set(this.windows.map((w) => w.handle)),
+      source, entry, spot, context, screen: this.screen, placed: new Set(), at: this.now(), before: new Set(this.windows.map((w) => w.handle)),
       old: spot && { score: spot.score, used: spot.used, parts: [...spot.parts] },
     };
-    const open = spot && this.windows.find((w) => this.#spotOf(w) === spot);
+    const its = spot ? this.windows.filter((w) => this.#spotOf(w) === spot) : [];
+    const open = its.find((w) => w.screen === this.screen) ?? its[0];
     try {
       if (open) await this.desktop.show(open.handle);
       else await this.desktop.open(entry.id);
@@ -300,7 +318,116 @@ export class Engine {
     this.save(this.memory);
   }
 
+  // ---- More than one screen ----
+
+  /** Call before apps get new space. What moves now is moved by Windows, so it teaches nothing. */
+  screensChange() {
+    this.seen.clear();
+  }
+
+  /** Call after screens came or went. Apps that belong on a screen that came back return to it. */
+  setScreens(screens) {
+    const before = this.screens;
+    this.screens = screens;
+    if (!this.#connected(this.screen)) this.screen = screens[0]?.id ?? null;
+    if (!before.length) return;
+    for (const { id } of screens.filter((s) => !before.some((b) => b.id === s.id))) {
+      for (const w of this.windows) if (this.memory.homes[w.exe] === id && this.#onlyOne(w)) this.#move(w, id);
+    }
+  }
+
+  screenName(id) {
+    return this.screens.find((s) => s.id === id)?.name ?? 'screen that is not connected';
+  }
+
+  /** Where the app in use on a screen can be sent. */
+  otherScreen(screen) {
+    const i = this.screens.findIndex((s) => s.id === screen);
+    return this.screens.length > 1 && i >= 0 ? this.screens[(i + 1) % this.screens.length] : undefined;
+  }
+
+  /** Sends the app in use on a screen to the other one, and remembers that it belongs there. */
+  async sendOver(screen) {
+    const w = this.topOn(screen);
+    const to = this.otherScreen(screen);
+    if (!w || !to) return;
+    this.neverMind();
+    this.message = `${w.title} is on the ${to.name}`;
+    this.#belongs(w, to.id);
+    await this.#move(w, to.id);
+  }
+
+  #connected(id) {
+    return this.screens.some((s) => s.id === id);
+  }
+
+  /** An app with several windows can be on several screens, so it has no one place to learn. */
+  #onlyOne(window) {
+    return this.windows.filter((w) => w.exe === window.exe).length === 1;
+  }
+
+  async #move(window, to) {
+    this.sent.set(window.handle, { to, at: this.now() });
+    try {
+      await this.desktop.move(window.handle, to);
+    } catch {
+      this.sent.delete(window.handle); // it closed, or Windows would not let go of it
+    }
+  }
+
+  #belongs(window, screen) {
+    if (!this.#onlyOne(window) || this.memory.homes[window.exe] === screen) return;
+    this.memory.homes[window.exe] = screen;
+    this.message = `${this.appOf(window.exe)} opens on the ${this.screenName(screen)} from now on`;
+    this.save(this.memory);
+  }
+
+  /** A name for a program: that of its segment, or of its file. */
+  appOf(exe) {
+    return this.memory.spots.find((s) => s.exe === exe)?.name ?? exe.replace(/\.exe$/, '');
+  }
+
+  /** Learns from windows that the user moves to another screen. */
+  #watchMoves() {
+    const now = this.now();
+    for (const h of [...this.seen.keys()]) if (!this.windows.some((w) => w.handle === h)) { this.seen.delete(h); this.sent.delete(h); }
+    for (const w of this.windows) {
+      const was = this.seen.get(w.handle);
+      // Without a screen, screens are coming or going, and it is Windows that moves things.
+      if (!w.screen || !was?.screen) this.seen.set(w.handle, { screen: w.screen, since: now });
+      else if (was.screen !== w.screen) {
+        const sent = this.sent.get(w.handle);
+        const byHelm = sent?.to === w.screen && now - sent.at < 5 * SECOND;
+        was.screen = w.screen;
+        // Apps also move their own windows, but that is right after they open or while they are not in front.
+        if (!byHelm && w.handle === this.front && now - was.since > 1.5 * SECOND) this.#belongs(w, w.screen);
+      }
+    }
+  }
+
+  /** Brings what the last press opened to the screen where it belongs, or else to where the press was. */
+  #placeOpened() {
+    const p = this.last;
+    if (this.screens.length < 2 || !p?.started || this.asking || this.now() - p.at > PLACE_WITHIN) return;
+    let opened = this.windows.filter((w) => !p.before.has(w.handle));
+    if (p.spot?.exe) opened = opened.filter((w) => w.exe === p.spot.exe);
+    if (new Set(opened.map((w) => w.exe)).size !== 1) return;
+    for (const w of opened) {
+      if (!w.screen || p.placed.has(w.handle)) continue;
+      p.placed.add(w.handle);
+      const home = this.memory.homes[w.exe];
+      const to = this.#connected(home) ? home : p.screen;
+      if (to && to !== w.screen) this.#move(w, to);
+    }
+  }
+
   // ---- What Helm knows ----
+
+  forgetHome(exe) {
+    delete this.memory.homes[exe];
+    this.save(this.memory);
+  }
+
 
   forgetWord(word) {
     delete this.memory.words[word];
@@ -313,8 +440,8 @@ export class Engine {
   }
 
   forgetEverything() {
-    const { side, palette, text } = this.memory;
-    this.memory = { ...emptyMemory(), side, palette, text };
+    const { side, palette, text, frames } = this.memory;
+    this.memory = { ...emptyMemory(), side, palette, text, frames };
     this.firstDay = true;
     this.neverMind();
     this.setApps(this.entries.filter((e) => !isSystem(e.id)));
@@ -333,10 +460,16 @@ export class Engine {
   see(windows, front) {
     this.windows = windows;
     this.front = front;
-    const p = this.last;
+    this.#watchMoves();
+    this.#learnProgram();
+    this.#placeOpened();
+  }
+
+  /** Learns which program an app is, from the window it opened. */
+  #learnProgram() {
+    const { windows, front, last: p } = this;
     if (!p?.started || !p.spot || p.spot.exe || this.asking || this.now() - p.at > LEARN_WITHIN) return;
 
-    // Learn which program the app is, from the window it opened.
     let exes = [...new Set(windows.filter((w) => !p.before.has(w.handle)).map((w) => w.exe))];
     if (!exes.length && this.now() - p.at > 3 * SECOND) {
       // Some apps only bring up the window they already have.

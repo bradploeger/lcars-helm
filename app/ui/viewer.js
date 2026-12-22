@@ -50,11 +50,12 @@ const pages = {
     const k = state.knows;
     const list = (title, rows, none) => el('section', {}, el('h2', {}, title), ...(rows.length ? rows : [el('p', {}, none)]));
     return [
-      el('section', {}, el('p', {}, 'This is everything Helm has learned. It comes only from what you press in Helm. It is kept in one file on this PC, and Helm has no way to send it anywhere.'),
+      el('section', {}, el('p', {}, 'This is everything Helm has learned. It comes only from what you press in Helm and which screen you move apps to. It is kept in one file on this PC, and Helm has no way to send it anywhere.'),
         el('div.choices', {}, button('Open the file', 3, () => send('file')),
           twice('all', 'Forget everything', 'Press again to forget everything', 4, () => send('forget')))),
       list('Your side column', k.spots.map((s) => el('div.row', {}, el('span', {}, `${s.name}: ${s.presses} ${s.presses === 1 ? 'press' : 'presses'}`), button('Take off', 1, () => send('off', s.id)))), 'Empty. What you open in Find will show up here.'),
       list('What you do next', k.next.map((n) => el('div.row', {}, el('span', {}, `${n.fromName}, then ${n.toName}: ${n.count === 1 ? 'once' : `${n.count} times`}`), button('Forget', 2, () => send('forget-next', n.from, n.to)))), 'Nothing yet. After you do the same thing twice, Helm offers it at the top.'),
+      ...(k.homes.length || k.screens > 1 ? [list('Where your apps belong', k.homes.map((h) => el('div.row', {}, el('span', {}, `${h.name} opens on the ${h.screen}`), button('Forget', 4, () => send('forget-home', h.exe)))), 'Nothing yet. Move an app to another screen, and Helm opens it there from then on.')] : []),
       list('Your words', k.words.map((w) => el('div.row', {}, el('span', {}, `${w.word} means ${w.name}`), button('Forget', 3, () => send('forget-word', w.word)))), 'Nothing yet. Helm remembers what you type in Find and what you pick for it.'),
     ];
   },
@@ -85,7 +86,7 @@ const pages = {
   about() {
     const link = (name, address, color) => button(name, color, () => send('web', address));
     return [
-      el('section', {}, el('h2', {}, `Helm ${state.version}`), el('p', {}, 'A desktop that becomes yours as you use it. No two people should end up with the same one, and there is no wrong button.')),
+      el('section', {}, el('h2', {}, `LCARS Helm ${state.version}`), el('p', {}, 'A desktop that becomes yours as you use it. No two people should end up with the same one, and there is no wrong button.')),
       el('section', {}, el('h2', {}, 'Manifesto'), el('p', {}, 'Brad Ploeger builds every project by a personal manifesto on privacy, freedom, transparency and authenticity. Helm has no ads, trackers or accounts, and blocks its own access to the internet.'),
         el('div.choices', {}, link('Read the manifesto', 'bradploeger.com/manifesto/', 0))),
       el('section', {}, el('h2', {}, 'Legal'), el('p', {}, 'STAR TREK ® and related marks are trademarks of CBS Studios Inc. All rights reserved.'), el('p', {}, 'Helm is in no way affiliated with CBS Studios Inc.'), el('p', {}, 'LCARS was designed by graphic artist Michael Okuda.'), el('p', {}, 'The font is Antonio, under the SIL Open Font License.')),

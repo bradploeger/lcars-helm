@@ -7,6 +7,8 @@ export const emptyMemory = () => ({
   spots: [], // the side column: { id, name, exe, color, score, used, parts, corrections }
   next: {}, // what was opened after what, and how often
   words: {}, // words typed in Find, and what was picked for them
+  homes: {}, // the screen each program was moved to, for PCs with more than one
+  frames: {}, // screens where the frame was opened ('full') or cleared ('slim') by hand
   misses: [], // the last 20 presses, true where the press was wrong
   side: 'left',
   palette: 'galaxy',

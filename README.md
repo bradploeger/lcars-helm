@@ -1,4 +1,4 @@
-# Helm
+# LCARS Helm
 
 A desktop for Windows, in the style of LCARS, that becomes yours as you use it. It takes the place of the
 Start button and the taskbar, and can start in place of `explorer.exe`.
@@ -6,9 +6,16 @@ Start button and the taskbar, and can start in place of `explorer.exe`.
 - Your apps open inside a frame. What you use most gets the most room in the side column. Nothing swaps places.
 - The top offers what you usually open next, once you have done it twice.
 - **Not what I meant** takes a press back. It closes what just opened and asks what you wanted. The button learns.
+- Every screen gets its own frame. Extra screens start with only a thin edge; press it to open the frame there.
+  Move an app to another screen, and Helm opens it there from then on.
 - The **Windows key** opens Find. Only keys that lead somewhere are lit.
 - **What Helm knows** shows everything it has learned, and forgets any of it. It is one file:
   `%APPDATA%\Helm\memory.json`. Helm blocks its own access to the internet.
+
+**Status: early.** It passes its tests on a pretend PC, with one and two screens. It has not been confirmed on a
+real Windows PC yet.
+
+![LCARS Helm on two screens](docs/screens.png)
 
 ## Try it
 

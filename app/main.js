@@ -1,4 +1,4 @@
-// Puts Helm on the screen: a frame behind the apps, and a viewer for Helm's own pages.
+// Puts Helm on the screen: a frame behind the apps on every screen, and a viewer for Helm's own pages.
 
 import { app, BrowserWindow, ipcMain, nativeTheme, screen, session } from 'electron';
 import fs from 'node:fs';
@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Engine } from './engine/engine.js';
 import { MemoryFile } from './engine/memory.js';
-import { railRoom, viewer } from './engine/layout.js';
+import { railRoom, screenNames, viewer } from './engine/layout.js';
 import { PretendDesktop, WindowsDesktop } from './desktop.js';
 
 const here = import.meta.dirname;
@@ -27,12 +27,13 @@ else app.whenReady().then(start).catch(fail);
 let desktop;
 let engine;
 let file;
-let frame;
+const frames = new Map(); // screen id to { window, bounds, space, slim }
 let page; // the viewer window
+let pageScreen; // the screen it is on, or was last
 let hello = {};
 let battery = null;
 let loading = true;
-let slim = false;
+let placing = Promise.resolve();
 let view = 'find';
 let query = '';
 let opened = 0;
@@ -67,40 +68,27 @@ async function start() {
     engine.see(s.windows, s.front);
     draw();
   });
-  desktop.on('key', () => (page.isVisible() ? back() : open('find')));
+  desktop.on('key', () => (page.isVisible() ? back() : open('find', engine.windows.find((w) => w.handle === engine.front)?.screen)));
   desktop.on('problem', (p) => {
     engine.message = p.text;
     draw();
   });
 
-  const look = { show: false, frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, backgroundColor: '#000000', title: 'Helm', webPreferences: { preload: path.join(here, 'preload.cjs'), spellcheck: false } };
-  frame = new BrowserWindow({ ...look, focusable: false, enableLargerThanScreen: true });
-  page = new BrowserWindow({ ...look, alwaysOnTop: true });
+  page = newWindow({ alwaysOnTop: true });
   page.on('blur', () => page.hide());
-  for (const w of [frame, page]) {
-    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    w.webContents.on('will-navigate', (e) => e.preventDefault());
-    w.webContents.on('render-process-gone', (_e, d) => d.reason !== 'clean-exit' && !leaving && fail(new Error(`a page stopped: ${d.reason}`)));
-    w.on('close', (e) => {
-      if (leaving) return;
-      e.preventDefault();
-      if (w === frame) leave();
-      else back();
-    });
-  }
-  ipcMain.on('press', (_event, what, ...details) => presses[what]?.(...details)?.catch?.(fail));
-  await Promise.all([frame.loadFile(path.join(here, 'ui', 'frame.html')), page.loadFile(path.join(here, 'ui', 'viewer.html'))]);
-  const own = path.join(folder, 'style.css');
-  if (fs.existsSync(own)) for (const w of [frame, page]) await w.webContents.insertCSS(fs.readFileSync(own, 'utf8'));
+  page.on('close', back);
+  ipcMain.on('press', (event, what, ...details) => {
+    const from = [...frames].find(([, f]) => f.window.webContents === event.sender)?.[0] ?? pageScreen;
+    if (from) engine.screen = from;
+    presses[what]?.(...details)?.catch?.(fail);
+  });
+  await load(page, 'viewer.html');
 
   hello = await desktop.ask('hello', { pid: process.pid });
-  // The taskbar only goes once the frame is really there.
-  frame.setBounds(screen.getPrimaryDisplay().bounds);
-  frame.showInactive();
   await place();
-  await desktop.ask('frame', { window: handle(frame) });
   await desktop.ask('keys');
-  screen.on('display-metrics-changed', place);
+  // Helm changes the space for apps itself, so that is no reason to place everything again.
+  screen.on('display-metrics-changed', (_e, _display, what) => what.some((w) => w !== 'workArea') && place());
   screen.on('display-added', place);
   screen.on('display-removed', place);
 
@@ -114,20 +102,89 @@ async function start() {
 
 const handle = (w) => (pretend ? 0 : Number(w.getNativeWindowHandle().readBigUInt64LE()));
 
-/** Puts the frame over the whole main screen, and gives apps the space inside it. */
-async function place() {
+function newWindow(more) {
+  const w = new BrowserWindow({ show: false, frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, backgroundColor: '#000000', title: 'LCARS Helm', webPreferences: { preload: path.join(here, 'preload.cjs'), spellcheck: false }, ...more });
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.webContents.on('render-process-gone', (_e, d) => d.reason !== 'clean-exit' && !leaving && !w.isDestroyed() && fail(new Error(`a page stopped: ${d.reason}`)));
+  w.on('close', (e) => !leaving && e.preventDefault());
+  return w;
+}
+
+async function load(w, file) {
+  await w.loadFile(path.join(here, 'ui', file));
+  const own = path.join(folder, 'style.css');
+  if (fs.existsSync(own)) await w.webContents.insertCSS(fs.readFileSync(own, 'utf8'));
+}
+
+async function newFrame(bounds) {
+  const window = newWindow({ ...bounds, focusable: false, enableLargerThanScreen: true });
+  window.on('close', leave);
+  await load(window, 'frame.html');
+  return { window };
+}
+
+/** Between screens with different scaling, Windows changes the size on arrival. The second time it stays. */
+function setBounds(w, bounds) {
+  w.setBounds(bounds);
+  if (JSON.stringify(w.getBounds()) !== JSON.stringify(bounds)) w.setBounds(bounds);
+}
+
+/** Puts a frame on every screen, and gives apps the space inside it. One at a time, since screens can change in bursts. */
+function place() {
+  placing = placing.then(arrange);
+  return placing;
+}
+
+async function arrange() {
   if (leaving) return;
-  const { bounds } = screen.getPrimaryDisplay();
-  engine.room = railRoom(bounds.height, engine.textSize);
-  frame.setBounds(bounds);
-  const space = viewer({ ...bounds, side: engine.memory.side, textSize: engine.textSize, slim });
-  space.x += bounds.x;
-  space.y += bounds.y;
-  page.setBounds(space);
-  if (!pretend) {
-    const r = screen.dipToScreenRect(frame, space);
-    await desktop.ask('space', { left: r.x, top: r.y, right: r.x + r.width, bottom: r.y + r.height });
+  const main = screen.getPrimaryDisplay();
+  const displays = screen.getAllDisplays().sort((a, b) => (b.id === main.id) - (a.id === main.id));
+  if (!displays.length) return; // all of them are off for now
+
+  const screens = [];
+  const names = screenNames(displays, main);
+  for (const [i, { id: number, bounds }] of displays.entries()) {
+    const id = String(number);
+    const space = (slim) => {
+      const box = viewer({ ...bounds, side: engine.memory.side, textSize: engine.textSize, slim });
+      return { ...box, x: box.x + bounds.x, y: box.y + bounds.y };
+    };
+    const roomy = space(false).width >= 320 && space(false).height >= 240;
+    if (i > 0 && (bounds.width < 400 || bounds.height < 300)) continue; // a small extra display, not one for apps
+    // Other screens start with only an edge. After that it is how the user left it.
+    const slim = !roomy || (engine.memory.frames[id] ?? (i === 0 ? 'full' : 'slim')) === 'slim';
+    screens.push({ id, name: names[i], bounds, slim, space: space(slim) });
   }
+
+  for (const [id, f] of frames) {
+    if (screens.some((s) => s.id === id)) continue;
+    frames.delete(id);
+    f.window.destroy();
+  }
+  if (!frames.has(pageScreen)) {
+    page.hide();
+    pageScreen = screens[0].id;
+  }
+  for (const { id, bounds, slim, space } of screens) {
+    if (!frames.has(id)) frames.set(id, await newFrame(bounds));
+    const f = Object.assign(frames.get(id), { bounds, slim, space });
+    setBounds(f.window, bounds);
+    if (!f.window.isVisible()) f.window.showInactive();
+  }
+  engine.room = railRoom(screens[0].bounds.height, engine.textSize);
+  setBounds(page, frames.get(pageScreen).space);
+
+  // The taskbar only goes now that the frames are really there.
+  await desktop.ask('frame', { windows: [...frames.values()].map((f) => handle(f.window)) });
+  engine.screensChange();
+  await desktop.ask('space', {
+    spaces: screens.map(({ id, slim, space }) => {
+      const r = pretend ? space : screen.dipToScreenRect(null, space);
+      return { screen: id, fill: !slim, left: r.x, top: r.y, right: r.x + r.width, bottom: r.y + r.height };
+    }),
+  });
+  engine.setScreens(screens.map(({ id, name }) => ({ id, name })));
   draw();
 }
 
@@ -136,15 +193,26 @@ async function place() {
 function draw() {
   const m = engine.memory;
   const look = { palette: m.palette, side: m.side, textSize: engine.textSize };
-  const current = engine.current;
-  const inRail = new Set(m.spots.map((s) => s.exe).filter(Boolean));
-  frame.webContents.send('state', {
-    ...look, slim, battery, message: engine.message, canTakeBack: engine.canTakeBack, after: current?.name,
-    spots: m.spots.map((s) => ({ key: s.id, name: s.name, color: s.color, weight: engine.weight(s), open: engine.isOpen(s), current: s === current })),
-    next: engine.next(4).map((e) => ({ key: e.id, name: e.name })),
-    // A window needs a button of its own when the side column has none for it, or when its app has more than one.
-    open: engine.windows.filter((w) => !inRail.has(w.exe) || engine.windows.filter((x) => x.exe === w.exe).length > 1).slice(0, 6).map((w) => ({ key: w.handle, name: w.title })),
-  });
+  const slimScreens = new Set([...frames].filter(([, f]) => f.slim).map(([id]) => id));
+  for (const [id, f] of frames) {
+    const current = engine.currentOn(id);
+    // A lower screen shows the segments with the most weight, still in their usual order.
+    const room = railRoom(f.bounds.height, engine.textSize);
+    const kept = m.spots.length > room ? new Set([...m.spots].sort((a, b) => engine.weight(b) - engine.weight(a)).slice(0, room)) : null;
+    const spots = kept ? m.spots.filter((s) => kept.has(s)) : m.spots;
+    const inRail = new Set(spots.map((s) => s.exe).filter(Boolean));
+    const other = engine.otherScreen(id);
+    // The windows of this screen, and of screens that only have an edge.
+    const near = engine.windows.filter((w) => !frames.has(w.screen) || w.screen === id || slimScreens.has(w.screen));
+    f.window.webContents.send('state', {
+      ...look, slim: f.slim, battery, message: engine.message, canTakeBack: engine.canTakeBack, after: current?.name,
+      send: other && { name: other.name, can: !!engine.topOn(id) },
+      spots: spots.map((s) => ({ key: s.id, name: s.name, color: s.color, weight: engine.weight(s), open: engine.isOpen(s), current: s === current })),
+      next: engine.next(4, id).map((e) => ({ key: e.id, name: e.name })),
+      // A window needs a button of its own when the side column has none for it, or when its app has more than one.
+      open: near.filter((w) => !inRail.has(w.exe) || engine.windows.filter((x) => x.exe === w.exe).length > 1).slice(0, 6).map((w) => ({ key: w.handle, name: w.title })),
+    });
+  }
   if (!page.isVisible()) return;
   const name = (id) => engine.entry(id)?.name ?? engine.spot(id)?.name ?? id;
   page.webContents.send('state', {
@@ -155,13 +223,20 @@ function draw() {
     knows: view === 'knows' && {
       spots: m.spots.map((s) => ({ id: s.id, name: s.name, presses: s.parts.reduce((a, b) => a + b, 0) })),
       next: Object.entries(m.next).flatMap(([from, after]) => Object.entries(after).map(([to, count]) => ({ from, to, count, fromName: name(from), toName: name(to) }))).sort((a, b) => b.count - a.count),
+      screens: engine.screens.length,
+      homes: Object.entries(m.homes).map(([exe, id]) => ({ exe, name: engine.appOf(exe), screen: engine.screenName(id) })),
       words: Object.entries(m.words).map(([word, id]) => ({ word, name: name(id) })),
     },
   });
 }
 
-async function open(which) {
-  if (slim) await presses.slim();
+async function open(which, on = engine.screen) {
+  engine.screen = frames.has(on) ? on : [...frames.keys()][0];
+  if (pageScreen !== engine.screen) {
+    page.hide();
+    pageScreen = engine.screen;
+    setBounds(page, frames.get(pageScreen).space);
+  }
   if (!page.isVisible() || which !== view) {
     query = '';
     opened++;
@@ -187,14 +262,14 @@ async function did(work) {
   page.hide();
   query = '';
   await work;
-  engine.room = railRoom(screen.getPrimaryDisplay().bounds.height, engine.textSize);
   draw();
 }
 
 const presses = {
-  ready: async () => engine && frame && page && hello.explorer !== undefined && draw(),
+  ready: async () => engine && page && hello.explorer !== undefined && draw(),
   spot: (id) => did(engine.pressSpot(id)),
   next: (id) => did(engine.pressNext(id)),
+  send: () => did(engine.sendOver(engine.screen)),
   window: (h) => did(engine.showWindow(h)),
   pick: (id, q) => did(engine.pick(id, q)),
   view: (v) => open(v),
@@ -226,12 +301,17 @@ const presses = {
     engine.forgetWord(word);
     draw();
   },
+  'forget-home': async (exe) => {
+    engine.forgetHome(exe);
+    draw();
+  },
   change: async (settings) => {
     engine.change(settings);
     await place();
   },
   slim: async () => {
-    slim = !slim;
+    const id = engine.screen;
+    engine.change({ frames: { ...engine.memory.frames, [id]: frames.get(id).slim ? 'full' : 'slim' } });
     page.hide();
     await place();
   },

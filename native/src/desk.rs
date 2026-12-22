@@ -1,27 +1,41 @@
 //! Windows on the screen, the taskbar, and the space that apps get.
 
 use crate::Fallible;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::Duration;
 use windows::core::{w, BOOL, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const MONITORINFOF_PRIMARY: u32 = 1;
-
 static HELM: AtomicU32 = AtomicU32::new(0);
-static FRAME: AtomicIsize = AtomicIsize::new(0);
+static FRAMES: Mutex<Vec<isize>> = Mutex::new(vec![]);
 static REFIT: AtomicBool = AtomicBool::new(false);
-/// The space Helm gives apps, and the one Windows made of it.
-static SPACE: Mutex<Option<(RECT, RECT)>> = Mutex::new(None);
+/// Windows just sent to another screen, to be fitted into the space there.
+static MOVED: Mutex<Vec<isize>> = Mutex::new(vec![]);
+static SPACES: Mutex<Vec<Space>> = Mutex::new(vec![]);
+
+/// The part of one screen that Helm gives to apps.
+#[derive(Clone)]
+struct Space {
+    /// Helm's name for the screen.
+    screen: String,
+    monitor: RECT,
+    /// What apps had before Helm.
+    before: RECT,
+    space: RECT,
+    /// What Windows made of it.
+    got: RECT,
+    /// Large windows fill the space. Otherwise they only stay clear of the edge.
+    fill: bool,
+}
 
 fn hwnd(n: isize) -> HWND {
     HWND(n as _)
@@ -43,7 +57,18 @@ pub fn watch(helm: u32) {
             if owner(now) != HELM.load(Relaxed) || !windows.iter().any(|w| w.0 == front) {
                 front = if windows.iter().any(|w| w.0 == now.0 as isize) { now.0 as isize } else { 0 };
             }
-            let list: Vec<_> = windows.iter().map(|(h, title, exe)| json!({ "handle": h, "title": title, "exe": exe })).collect();
+            let spaces = SPACES.lock().unwrap().clone();
+            let there = monitors();
+            // While a screen is coming or going, nobody can tell yet which window belongs where.
+            let settled = spaces.iter().all(|s| there.contains(&s.monitor));
+            let list: Vec<_> = windows
+                .iter()
+                .map(|(h, title, exe)| {
+                    let screen = space_of(hwnd(*h), &spaces).filter(|_| settled).map(|s| &s.screen);
+                    let small = unsafe { IsIconic(hwnd(*h)) }.as_bool();
+                    json!({ "handle": h, "title": title, "exe": exe, "screen": screen, "small": small })
+                })
+                .collect();
             let state = json!({ "event": "state", "windows": list, "front": front, "battery": battery() });
             let text = state.to_string();
             if text != told {
@@ -52,8 +77,10 @@ pub fn watch(helm: u32) {
             }
             let all: Vec<isize> = windows.iter().map(|w| w.0).collect();
             let new: Vec<isize> = all.iter().copied().filter(|h| !known.contains(h)).collect();
-            keep_space(&all, &new, &mut stray);
-            known = all;
+            if settled {
+                keep_spaces(&all, new, &mut stray);
+                known = all;
+            }
             std::thread::sleep(Duration::from_millis(400));
         }
     });
@@ -168,41 +195,65 @@ pub fn close(window: isize) -> Fallible<()> {
 
 // ---- The frame, the taskbar and the space for apps ----
 
-pub fn set_frame(window: isize) -> Fallible<()> {
-    FRAME.store(window, Relaxed);
-    lower_frame();
-    Ok(())
+pub fn set_frames(windows: Vec<isize>) {
+    *FRAMES.lock().unwrap() = windows;
+    lower_frames();
 }
 
-/// The frame lies behind every app.
-fn lower_frame() {
-    let h = hwnd(FRAME.load(Relaxed));
-    if !h.is_invalid() {
-        let _ = unsafe { SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+/// The frames lie behind every app.
+fn lower_frames() {
+    for &h in FRAMES.lock().unwrap().iter() {
+        let _ = unsafe { SetWindowPos(hwnd(h), Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
     }
 }
 
-/// Holds the space that apps had before Helm, for as long as Helm has taken it.
+// ---- Screens ----
+
+fn monitors() -> Vec<RECT> {
+    unsafe extern "system" fn add(_: HMONITOR, _: HDC, r: *mut RECT, all: LPARAM) -> BOOL {
+        (*(all.0 as *mut Vec<RECT>)).push(*r);
+        true.into()
+    }
+    let mut all: Vec<RECT> = vec![];
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut all as *mut _ as isize)) };
+    all
+}
+
+/// The whole of a screen, and the part that apps have.
+fn areas(monitor: HMONITOR) -> Option<(RECT, RECT)> {
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool().then_some((info.rcMonitor, info.rcWork))
+}
+
+fn areas_at(r: &RECT) -> Option<(RECT, RECT)> {
+    areas(unsafe { MonitorFromRect(r, MONITOR_DEFAULTTONEAREST) })
+}
+
+/// For a minimized window, this is the screen it comes back on.
+fn space_of(h: HWND, spaces: &[Space]) -> Option<&Space> {
+    let (monitor, _) = areas(unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) })?;
+    spaces.iter().find(|s| s.monitor == monitor)
+}
+
+/// Holds the space that apps had before Helm on each screen, for as long as Helm has taken it.
 fn note() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Helm").join("taskbar.json")
 }
 
-fn work_area() -> RECT {
-    let mut r = RECT::default();
-    let _ = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut _ as _), Default::default()) };
-    r
-}
-
-/// Returns what Windows made of it.
+/// Sets the space for apps on the screen that `r` is on, and returns what Windows made of it.
 fn set_work_area(mut r: RECT) -> windows::core::Result<RECT> {
+    let asked = r;
     unsafe {
         SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut r as *mut _ as _), Default::default())?;
     }
-    // Tell every window. That waits for answers, so it happens on the side and skips windows that hang.
+    Ok(areas_at(&asked).map_or(asked, |(_, work)| work))
+}
+
+/// Tells every window. That waits for answers, so it happens on the side and skips windows that hang.
+fn tell_work_area() {
     std::thread::spawn(|| unsafe {
         SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 200, None);
     });
-    Ok(work_area())
 }
 
 fn taskbars() -> Vec<HWND> {
@@ -217,64 +268,89 @@ fn taskbars() -> Vec<HWND> {
     }
 }
 
-/// Gives apps this part of the main screen, and hides the taskbar.
-pub fn take_space(left: i32, top: i32, right: i32, bottom: i32) -> Fallible<()> {
-    if right - left < 200 || bottom - top < 150 {
-        return Err("the screen is too small".into());
+/// Gives apps these parts of the screens, and hides the taskbars.
+pub fn take_space(wanted: &[Value]) -> Fallible<()> {
+    let mut held = SPACES.lock().unwrap();
+    let mut spaces: Vec<Space> = vec![];
+    for w in wanted {
+        let n = |key: &str| w[key].as_f64().unwrap_or_default().round() as i32;
+        let space = RECT { left: n("left"), top: n("top"), right: n("right"), bottom: n("bottom") };
+        if space.right - space.left < 200 || space.bottom - space.top < 150 {
+            return Err("the screen is too small".into());
+        }
+        let (monitor, work) = areas_at(&space).ok_or("the screen is gone")?;
+        let before = held.iter().find(|s| s.monitor == monitor).map_or(work, |s| s.before);
+        let screen = w["screen"].as_str().unwrap_or_default().to_string();
+        spaces.push(Space { screen, monitor, before, space, got: work, fill: w["fill"].as_bool().unwrap_or(true) });
     }
-    let mut space = SPACE.lock().unwrap();
-    if space.is_none() {
-        let r = work_area();
-        std::fs::create_dir_all(note().parent().unwrap())?;
-        std::fs::write(note(), json!([r.left, r.top, r.right, r.bottom]).to_string())?;
+    // Written first, so that a crash halfway can be put right.
+    let note = note();
+    std::fs::create_dir_all(note.parent().unwrap())?;
+    let before: Vec<_> = spaces.iter().map(|s| [s.before.left, s.before.top, s.before.right, s.before.bottom]).collect();
+    std::fs::write(note, json!(before).to_string())?;
+    for s in &mut spaces {
+        s.got = set_work_area(s.space)?;
     }
-    let r = RECT { left, top, right, bottom };
-    *space = Some((r, set_work_area(r)?));
+    *held = spaces;
     REFIT.store(true, Relaxed);
+    tell_work_area();
     Ok(())
 }
 
-/// Undoes what explorer.exe or a screen change did to the frame, and fits windows into the space.
-fn keep_space(all: &[isize], new: &[isize], stray: &mut HashMap<isize, u8>) {
-    let mut held = SPACE.lock().unwrap();
-    let Some((space, got)) = held.as_mut() else { return };
-    let space = *space;
+/// Undoes what explorer.exe or a screen change did to the frames, and fits windows into the spaces.
+fn keep_spaces(all: &[isize], mut new: Vec<isize>, stray: &mut HashMap<isize, (RECT, u8)>) {
+    let mut held = SPACES.lock().unwrap();
+    if held.is_empty() {
+        return;
+    }
     for bar in taskbars() {
         if unsafe { IsWindowVisible(bar) }.as_bool() {
             let _ = unsafe { ShowWindow(bar, SW_HIDE) };
         }
     }
-    if work_area() != *got {
-        *got = set_work_area(space).unwrap_or(*got);
+    let mut changed = false;
+    for s in held.iter_mut() {
+        if areas_at(&s.space).is_some_and(|(_, work)| work != s.got) {
+            s.got = set_work_area(s.space).unwrap_or(s.got);
+            changed = true;
+        }
+    }
+    let spaces = held.clone();
+    drop(held);
+    if changed {
+        tell_work_area();
         REFIT.store(true, Relaxed);
     }
-    // When Windows does not go along, Helm places large windows itself.
-    let agreed = *got == space;
-    drop(held);
-    lower_frame();
-    if REFIT.swap(false, Relaxed) {
+    lower_frames();
+    let moved = std::mem::take(&mut *MOVED.lock().unwrap());
+    new.extend(&moved);
+    let again = REFIT.swap(false, Relaxed);
+    if again {
         stray.clear();
-        for (h, ..) in open_windows() {
-            fit(hwnd(h), space, true, agreed);
-        }
-    } else {
-        for &h in new {
-            fit(hwnd(h), space, false, agreed);
+        new = all.to_vec();
+    }
+    for h in new {
+        if let Some(s) = space_of(hwnd(h), &spaces) {
+            fit(hwnd(h), s, again);
         }
     }
     // A maximized window that ignores the space for over a second is placed by hand, once.
     stray.retain(|h, _| all.contains(h));
     for &h in all {
-        let times = stray.entry(h).or_default();
+        let Some(s) = space_of(hwnd(h), &spaces) else { continue };
+        let (monitor, times) = stray.entry(h).or_insert((s.monitor, 0));
+        if *monitor != s.monitor {
+            (*monitor, *times) = (s.monitor, 0);
+        }
         match *times {
-            0..=3 => *times = if strays(hwnd(h), space) { *times + 1 } else { 0 },
+            0..=3 => *times = if strays(hwnd(h), s) { *times + 1 } else { 0 },
             4 => {
                 let _ = unsafe { ShowWindowAsync(hwnd(h), SW_RESTORE) };
                 *times = 5;
             }
             // Twice, since a window can still be busy with its change of size.
             5 | 6 => {
-                place(hwnd(h), space);
+                place(hwnd(h), s.space);
                 *times += 1;
             }
             _ => {}
@@ -286,41 +362,43 @@ fn place(h: HWND, r: RECT) {
     let _ = unsafe { SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
 }
 
-/// True for a maximized window on the main screen that does not keep to the space.
-fn strays(h: HWND, space: RECT) -> bool {
-    let (mut monitor, mut r) = (MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() }, RECT::default());
-    unsafe {
-        IsZoomed(h).as_bool()
-            && GetWindowRect(h, &mut r).is_ok()
-            && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool()
-            && monitor.dwFlags & MONITORINFOF_PRIMARY != 0
-            && r != monitor.rcMonitor // full screen is meant to cover the frame
-            && (r.left - space.left).abs() + (r.right - space.right).abs() + (r.top - space.top).abs() > 48
-    }
+/// Far enough from the space to be more than the invisible border of a maximized window.
+fn off(r: RECT, space: RECT) -> bool {
+    (r.left - space.left).abs() + (r.right - space.right).abs() + (r.top - space.top).abs() > 48
+}
+
+/// True for a maximized window that does not keep to the space.
+fn strays(h: HWND, s: &Space) -> bool {
+    let mut r = RECT::default();
+    // Full screen is meant to cover the frame.
+    unsafe { IsZoomed(h).as_bool() && GetWindowRect(h, &mut r).is_ok() && r != s.monitor && off(r, s.space) }
+}
+
+fn can_fill(h: HWND) -> bool {
+    let style = unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32;
+    style & WS_MAXIMIZEBOX.0 != 0 && style & WS_THICKFRAME.0 != 0
 }
 
 /// Large windows fill the space. Small ones are moved into it.
-fn fit(h: HWND, space: RECT, again: bool, agreed: bool) {
+fn fit(h: HWND, s: &Space, again: bool) {
+    let space = s.space;
     unsafe {
-        let mut monitor = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let main = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool() && monitor.dwFlags & MONITORINFOF_PRIMARY != 0;
         let mut r = RECT::default();
-        if !main || IsIconic(h).as_bool() || GetWindowRect(h, &mut r).is_err() || r == monitor.rcMonitor {
+        if IsIconic(h).as_bool() || GetWindowRect(h, &mut r).is_err() || r == s.monitor {
             return;
         }
-        let (sw, st) = (space.right - space.left, space.bottom - space.top);
         if IsZoomed(h).as_bool() {
             // Windows does not always resize a full window when the space changes.
-            if again && (r.left - space.left).abs() + (r.right - space.right).abs() + (r.top - space.top).abs() > 48 {
+            if again && off(r, space) {
                 let _ = ShowWindowAsync(h, SW_RESTORE);
                 let _ = ShowWindowAsync(h, SW_MAXIMIZE);
             }
             return;
         }
-        let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
         let (w, t) = (r.right - r.left, r.bottom - r.top);
-        if style & WS_MAXIMIZEBOX.0 != 0 && style & WS_THICKFRAME.0 != 0 && w * 2 > sw && t * 2 > st {
-            if !agreed {
+        if s.fill && can_fill(h) && w * 2 > space.right - space.left && t * 2 > space.bottom - space.top {
+            // When Windows does not go along with the space, Helm places large windows itself.
+            if s.got != space {
                 return place(h, space);
             }
             let _ = ShowWindowAsync(h, SW_MAXIMIZE);
@@ -334,20 +412,59 @@ fn fit(h: HWND, space: RECT, again: bool, agreed: bool) {
     }
 }
 
-/// Puts the taskbar and the space for apps back, also after a crash.
+/// Moves a window to the middle of another screen. A maximized one is maximized there.
+pub fn send_to(window: isize, screen: &str) -> Fallible<()> {
+    let spaces = SPACES.lock().unwrap().clone();
+    let to = spaces.iter().find(|s| s.screen == screen).ok_or("the screen is gone")?;
+    let h = hwnd(window);
+    unsafe {
+        let mut now = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        GetWindowPlacement(h, &mut now)?;
+        let (mut r, full) = (RECT::default(), IsZoomed(h).as_bool());
+        GetWindowRect(h, &mut r)?;
+        if !full && spaces.iter().any(|s| s.monitor == r) {
+            return Err("it fills the whole screen".into()); // a game or a film, better left alone
+        }
+        let was = if full || IsIconic(h).as_bool() { now.rcNormalPosition } else { r };
+        let (sw, st) = (to.space.right - to.space.left, to.space.bottom - to.space.top);
+        let (w, t) = (was.right - was.left, was.bottom - was.top);
+        let (w, t) = if can_fill(h) { (w.min(sw), t.min(st)) } else { (w, t) };
+        let (x, y) = (to.space.left + ((sw - w) / 2).max(0), to.space.top + ((st - t) / 2).max(0));
+        if full || IsIconic(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        }
+        SetWindowPos(h, None, x, y, w, t, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)?;
+        if full {
+            let _ = ShowWindowAsync(h, SW_MAXIMIZE);
+        }
+    }
+    MOVED.lock().unwrap().push(window);
+    Ok(())
+}
+
+/// Puts the taskbars and the space for apps back, also after a crash.
 pub fn restore() {
-    let mut space = SPACE.lock().unwrap();
-    *space = None;
+    SPACES.lock().unwrap().clear();
     let Ok(text) = std::fs::read_to_string(note()) else { return };
     for bar in taskbars() {
         let _ = unsafe { ShowWindow(bar, SW_SHOWNA) };
     }
-    if let Ok([left, top, right, bottom]) = serde_json::from_str::<[i32; 4]>(&text) {
-        if set_work_area(RECT { left, top, right, bottom }).is_err() {
-            return;
+    // Helm 0.1 only noted the main screen.
+    let before: Vec<[i32; 4]> = serde_json::from_str(&text).or_else(|_| serde_json::from_str(&text).map(|one| vec![one])).unwrap_or_default();
+    let there = monitors();
+    let mut spaces = vec![];
+    for [left, top, right, bottom] in before {
+        let r = RECT { left, top, right, bottom };
+        // A screen that is gone has nothing to put back.
+        let Some((monitor, _)) = areas_at(&r) else { continue };
+        if there.iter().any(|m| m.left <= left && m.top <= top && m.right >= right && m.bottom >= bottom) && set_work_area(r).is_ok() {
+            spaces.push(Space { screen: String::new(), monitor, before: r, space: r, got: r, fill: false });
         }
-        for (h, ..) in open_windows() {
-            fit(hwnd(h), RECT { left, top, right, bottom }, true, true);
+    }
+    tell_work_area();
+    for (h, ..) in open_windows() {
+        if let Some(s) = space_of(hwnd(h), &spaces) {
+            fit(hwnd(h), s, true);
         }
     }
     let _ = std::fs::remove_file(note());

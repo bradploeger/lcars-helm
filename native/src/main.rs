@@ -68,12 +68,12 @@ fn run(c: &Value) -> Fallible<Value> {
         "stop" => json!(apps::stop(entry())),
         "show" => desk::show(window()).map(|_| Value::Null)?,
         "close" => desk::close(window()).map(|_| Value::Null)?,
-        "frame" => desk::set_frame(window()).map(|_| Value::Null)?,
-        "space" => {
-            let n = |key: &str| c[key].as_f64().unwrap_or_default().round() as i32;
-            desk::take_space(n("left"), n("top"), n("right"), n("bottom"))?;
+        "move" => desk::send_to(window(), c["screen"].as_str().unwrap_or_default()).map(|_| Value::Null)?,
+        "frame" => {
+            desk::set_frames(c["windows"].as_array().into_iter().flatten().filter_map(|w| w.as_i64()).map(|w| w as isize).collect());
             Value::Null
         }
+        "space" => desk::take_space(c["spaces"].as_array().map_or(&[], |s| s)).map(|_| Value::Null)?,
         "keys" => {
             keys::start();
             Value::Null
