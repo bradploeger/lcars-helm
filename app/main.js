@@ -34,6 +34,7 @@ let hello = {};
 let battery = null;
 let loading = true;
 let placing = Promise.resolve();
+let taken = ''; // the space that apps have now
 let view = 'find';
 let query = '';
 let opened = 0;
@@ -103,7 +104,7 @@ async function start() {
 const handle = (w) => (pretend ? 0 : Number(w.getNativeWindowHandle().readBigUInt64LE()));
 
 function newWindow(more) {
-  const w = new BrowserWindow({ show: false, frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, backgroundColor: '#000000', title: 'LCARS Helm', webPreferences: { preload: path.join(here, 'preload.cjs'), spellcheck: false }, ...more });
+  const w = new BrowserWindow({ show: false, frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, backgroundColor: '#000000', title: 'LCARS Helm', thickFrame: false, webPreferences: { preload: path.join(here, 'preload.cjs'), spellcheck: false }, ...more });
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   w.webContents.on('will-navigate', (e) => e.preventDefault());
   w.webContents.on('render-process-gone', (_e, d) => d.reason !== 'clean-exit' && !leaving && !w.isDestroyed() && fail(new Error(`a page stopped: ${d.reason}`)));
@@ -177,13 +178,16 @@ async function arrange() {
 
   // The taskbar only goes now that the frames are really there.
   await desktop.ask('frame', { windows: [...frames.values()].map((f) => handle(f.window)) });
-  engine.screensChange();
-  await desktop.ask('space', {
-    spaces: screens.map(({ id, slim, space }) => {
-      const r = pretend ? space : screen.dipToScreenRect(null, space);
-      return { screen: id, fill: !slim, left: r.x, top: r.y, right: r.x + r.width, bottom: r.y + r.height };
-    }),
+  const spaces = screens.map(({ id, slim, space }) => {
+    const r = pretend ? space : screen.dipToScreenRect(null, space);
+    return { screen: id, fill: !slim, left: r.x, top: r.y, right: r.x + r.width, bottom: r.y + r.height };
   });
+  // Asking again for the same space would only make windows move for nothing.
+  if (JSON.stringify(spaces) !== taken) {
+    taken = JSON.stringify(spaces);
+    engine.screensChange();
+    await desktop.ask('space', { spaces });
+  }
   engine.setScreens(screens.map(({ id, name }) => ({ id, name })));
   draw();
 }

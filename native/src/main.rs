@@ -8,13 +8,16 @@
 #![windows_subsystem = "windows"]
 
 mod apps;
+mod bars;
 mod desk;
 mod keys;
 mod shell;
 
 use serde_json::{json, Value};
+use std::fs::File;
 use std::io::{BufRead, Write};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 pub type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -25,6 +28,24 @@ pub fn send(value: Value) {
     let _lock = OUT.lock();
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{value}").and_then(|_| out.flush());
+}
+
+/// Notes what Helm does to the screen in %APPDATA%\Helm\log.txt, starting over each time. It names programs, never
+/// titles, and it stays on this PC.
+pub fn log(text: &str) {
+    static LOG: OnceLock<Option<Mutex<(File, Instant, usize)>>> = OnceLock::new();
+    let log = LOG.get_or_init(|| {
+        let folder = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("Helm");
+        std::fs::create_dir_all(&folder).ok()?;
+        Some(Mutex::new((File::create(folder.join("log.txt")).ok()?, Instant::now(), 0)))
+    });
+    if let Some(Ok(mut log)) = log.as_ref().map(|l| l.lock()) {
+        log.2 += 1;
+        if log.2 < 5000 {
+            let time = log.1.elapsed().as_secs_f32();
+            let _ = writeln!(log.0, "{time:.2} {text}");
+        }
+    }
 }
 
 fn main() {

@@ -43,7 +43,8 @@ function Shot($name) {
 if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe; Start-Sleep 8 }
 "explorer: $((Get-Process explorer -ErrorAction SilentlyContinue).Count)  screens: $([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { $_.Bounds })"
 Start-Process notepad.exe; Start-Process mspaint.exe -ErrorAction SilentlyContinue; Start-Process -WindowStyle Maximized cmd.exe; Start-Sleep 4
-"before: space $([Look]::Space())"; [Look]::Windows(); Shot 'before'
+$before = [Look]::Space()
+"before: space $before"; [Look]::Windows(); Shot 'before'
 
 New-Item -ItemType Directory -Force node_modules\electron\dist\resources\native | Out-Null
 Copy-Item native\target\release\helm-native.exe node_modules\electron\dist\resources\native\
@@ -62,7 +63,7 @@ while ($clock.Elapsed.TotalSeconds -lt 40) {
     }
   }
   $last = $now; $lastSpace = $space
-  if ($n++ % 100 -eq 60) { Shot "helm-$n" }
+  if ($n++ % 250 -eq 60) { Shot "helm-$n" }
   Start-Sleep -Milliseconds 50
 }
 Shot 'helm-end'
@@ -70,6 +71,11 @@ Shot 'helm-end'
 "problem: $(Get-Content $env:APPDATA\Helm\problem.txt -ErrorAction SilentlyContinue)"
 Get-Content $env:APPDATA\Helm\log.txt -ErrorAction SilentlyContinue
 "Helm still runs: $(-not $helm.HasExited)"
-Stop-Process -Id $helm.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 4
+$during = [Look]::Space()
+Stop-Process -Id $helm.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 4 # like a crash
+"--- after the crash"; Get-Content $env:APPDATA\Helm\log.txt -ErrorAction SilentlyContinue -Tail 4
 "after: space $([Look]::Space())"; [Look]::Windows(); Shot 'after'
-if ($helm.HasExited -and $settled -gt 3) { throw "Helm keeps changing the screen: $settled changes after it should have settled" }
+if ($during -eq $before) { throw 'Helm did not get its space' }
+if ([Look]::Space() -ne $before) { throw 'Apps did not get their space back' }
+if (-not ([Look]::Windows() -match 'Shell_TrayWnd')) { throw 'The taskbar did not come back' }
+if ($settled -gt 3) { throw "Helm keeps changing the screen: $settled changes after it should have settled" }
