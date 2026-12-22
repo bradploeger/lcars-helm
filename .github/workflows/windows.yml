@@ -5,6 +5,9 @@ permissions:
   contents: read
 jobs:
   desktop:
+    strategy:
+      fail-fast: false
+      matrix: { screens: [1, 2] }
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -15,7 +18,10 @@ jobs:
       - run: node node_modules/electron/install.js
       - run: cargo build --release --manifest-path native/Cargo.toml
       - run: node --test
-      - run: powershell -ExecutionPolicy Bypass -File e2e/windows.ps1
+      - run: powershell -ExecutionPolicy Bypass -File e2e/second-screen.ps1
+        if: matrix.screens == 2
+        env: { GITHUB_TOKEN: '${{ github.token }}' }
+      - run: powershell -ExecutionPolicy Bypass -File e2e/windows.ps1 -Screens ${{ matrix.screens }}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: windows, path: shots/ }
+        with: { name: 'windows-${{ matrix.screens }}', path: shots/ }
