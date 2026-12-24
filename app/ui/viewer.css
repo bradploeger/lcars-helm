@@ -30,7 +30,7 @@ p { margin: 0 0 12px; color: #fff; max-width: 60ch; text-transform: none; font-s
 /* Files: places at the side, like the side column of the frame, and the folder next to them. */
 main.files { display: grid; grid-template-columns: calc(90px + var(--size) * 4) 1fr; gap: 16px; overflow: hidden; padding-right: 8px; }
 main.files > p { grid-column: 1 / -1; }
-#places { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; scrollbar-width: none; }
+#places { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--second) #000; }
 #places button { flex: var(--weight, 1) 0 calc(var(--size) + 10px); max-height: 110px; border-radius: 0; padding: 0 12px 3px; display: flex; align-items: flex-end; justify-content: space-between; flex-direction: row-reverse; gap: 8px; }
 #places button:first-child { border-radius: 24px 0 0 0; }
 #places button:last-child { border-radius: 0 0 0 24px; }
@@ -58,6 +58,6 @@ main.files > p { grid-column: 1 / -1; }
 input.name { border: 0; outline: 2px solid var(--main); outline-offset: -2px; width: 100%; font: 400 var(--size)/1.2 Antonio, 'Arial Narrow', sans-serif; user-select: text; }
 .file input.name { color: #fff; }
 #crumbs, #filter { text-transform: none; }
-#does { flex: none; display: flex; gap: 6px; align-items: center; padding-bottom: 4px; }
+#does { flex: none; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-bottom: 4px; }
 #does .pill { flex: none; height: calc(var(--size) + 16px); padding: 0 18px; }
-#does .say { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#does .say { flex: 1 1 calc(var(--size) * 5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
