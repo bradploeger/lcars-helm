@@ -6,7 +6,13 @@ import path from 'node:path';
 import { _electron } from 'playwright-core';
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'helm-'));
-const helm = await _electron.launch({ args: ['.', '--no-sandbox'], env: { ...process.env, HELM_FOLDER: folder } });
+const home = path.join(folder, 'Home');
+for (const f of ['Desktop/', 'Documents/Letters/', 'Documents/Taxes 2025/', 'Documents/Budget.xlsx', 'Documents/Garden plan.pdf', 'Documents/Recipe.txt', 'Documents/Song.mp3', 'Documents/Setup.exe', 'Documents/Photo 2.jpg', 'Documents/Photo 10.jpg', 'Documents/.secret', 'Documents/<b>&.txt', 'Downloads/', 'Pictures/', 'Music/', 'Videos/']) {
+  const at = path.join(home, f);
+  fs.mkdirSync(f.endsWith('/') ? at : path.dirname(at), { recursive: true });
+  if (!f.endsWith('/')) fs.writeFileSync(at, 'x'.repeat(f.length ** 3));
+}
+const helm = await _electron.launch({ args: ['.', '--no-sandbox'], env: { ...process.env, HOME: home, HELM_FOLDER: folder } });
 helm.process().stderr.on('data', (d) => /error/i.test(d) && !/dbus|gpu|vaapi|gl_/i.test(d) && console.log(String(d)));
 helm.context().setDefaultTimeout(5000);
 await helm.firstWindow();
@@ -69,6 +75,69 @@ await shot('9-right');
 await press('Clear the frame');
 await shot('10-slim');
 await press('Bring the frame back');
+
+// Files: look, copy, take back, rename, delete, open.
+await press('Helm');
+for (const b of ['Setup', 'Left', 'Normal', 'Galaxy Class']) await press(b, page);
+await page.keyboard.press('Escape');
+const docs = path.join(home, 'Documents');
+const has = (f) => fs.existsSync(path.join(docs, f));
+await press('Files');
+await press('Documents', page);
+await page.getByRole('button', { name: 'Recipe.txt', exact: true }).waitFor();
+assert.equal(await page.getByText('.secret').count(), 0);
+await frame.locator('#rail .current', { hasText: 'Files' }).waitFor();
+await page.waitForTimeout(200);
+await page.screenshot({ path: 'shots/15-files.png' });
+await press('Mark Recipe.txt', page);
+await press('Mark Budget.xlsx', page);
+await page.waitForTimeout(200);
+await page.screenshot({ path: 'shots/16-files-marked.png' });
+await press('Copy', page);
+await page.locator('#list').getByRole('button', { name: 'Letters', exact: true }).click();
+await page.getByText('Nothing in here').waitFor();
+await page.screenshot({ path: 'shots/17-files-held.png' });
+await press('Put here', page);
+await said('2 items copied to letters');
+assert.ok(has('Letters/Recipe.txt') && has('Recipe.txt'));
+await shot('18-files-frame');
+await press('Not what I meant');
+await until(() => !has('Letters/Recipe.txt'), 'the copy stays');
+assert.ok(has('Recipe.txt'));
+await page.keyboard.press('Backspace');
+await press('Mark Recipe.txt', page);
+await press('Rename', page);
+await page.waitForTimeout(2300); // the folder is looked at again meanwhile
+await page.keyboard.type('Soup');
+await page.screenshot({ path: 'shots/19-files-rename.png' });
+await page.keyboard.press('Enter');
+await said('is now soup.txt');
+assert.ok(has('Soup.txt') && !has('Recipe.txt'));
+await press('Mark Soup.txt', page);
+await page.keyboard.press('Delete');
+await said('soup.txt moved to the recycle bin');
+await page.getByRole('button', { name: 'Soup.txt', exact: true }).waitFor({ state: 'detached' });
+await press('Not what I meant');
+await until(() => has('Soup.txt'), 'the deleted file does not come back');
+await press('New folder', page);
+await page.keyboard.press('Enter');
+await said('new folder is made');
+await page.keyboard.type('phot');
+await page.getByRole('button', { name: 'Soup.txt', exact: true }).waitFor({ state: 'detached' });
+await page.keyboard.press('Enter');
+await said('opening photo 2.jpg');
+await until(async () => !(await helm.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('viewer')).isVisible())), 'Files stays in front of the file');
+await press('Not what I meant');
+await said('photo 2.jpg is closed');
+await press('Keep on the frame', page);
+await frame.locator('#rail').getByRole('button', { name: 'Documents', exact: true }).waitFor();
+await press('Find');
+await page.keyboard.type('pict');
+await page.keyboard.press('Enter');
+await page.getByText('Nothing in here').waitFor();
+fs.writeFileSync(path.join(home, 'Pictures', 'new.png'), '');
+await page.getByRole('button', { name: 'new.png', exact: true }).waitFor();
+await page.keyboard.press('Escape');
 
 // A second screen starts as an edge, opens into a frame of its own, and can go and come back.
 await press('Helm');

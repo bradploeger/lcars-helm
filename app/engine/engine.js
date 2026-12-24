@@ -3,7 +3,10 @@
 import { find, nextKeys, normal } from './finder.js';
 import { emptyMemory } from './memory.js';
 
+const FILES = { id: 'helm:files', name: 'Files' };
+
 export const BUILT_IN = [
+  FILES,
   { id: 'sys:lock', name: 'Lock' },
   { id: 'sys:sleep', name: 'Sleep' },
   { id: 'sys:restart', name: 'Restart' },
@@ -17,7 +20,7 @@ export const BUILT_IN = [
 const FIRST_JOBS = [
   ['Google Chrome', 'Firefox', 'Mozilla Firefox', 'Brave', 'Vivaldi', 'Opera', 'Microsoft Edge'],
   ['Thunderbird', 'Mozilla Thunderbird', 'Outlook', 'Outlook (new)', 'Outlook (classic)', 'Mail'],
-  ['File Explorer'], ['Notepad'], ['Photos'], ['Terminal', 'Windows PowerShell'], ['Settings'],
+  ['Files'], ['Notepad'], ['Photos'], ['Terminal', 'Windows PowerShell'], ['Settings'],
 ];
 
 const SECOND = 1000;
@@ -27,6 +30,8 @@ const LEARN_WITHIN = 20 * SECOND;
 const PLACE_WITHIN = 10 * SECOND;
 
 const isSystem = (id) => id.startsWith('sys:');
+/** Opens in Helm itself: Files, or a folder in it. */
+const isPage = (id) => id === FILES.id || id.startsWith('folder:');
 
 export class Engine {
   /**
@@ -44,6 +49,7 @@ export class Engine {
     this.asking = false;
     this.last = null;
     this.room = 9;
+    this.page = null; // the id of a page that the last press asked for, until main.js shows it
     this.screens = []; // { id, name }, the main one first
     this.screen = null; // the one being pressed on
     this.seen = new Map(); // window handle to { screen, since }
@@ -58,6 +64,13 @@ export class Engine {
         const app = names.map((n) => this.entries.find((e) => e.name.toLowerCase() === n.toLowerCase())).find(Boolean);
         if (app) this.#addSpot(app);
       }
+      this.save(this.memory);
+    }
+    if (this.memory.version < 2) {
+      // From before Files was there. It joins a column that has room; Find has it either way.
+      this.memory.version = 2;
+      if (!this.spot(FILES.id) && this.memory.spots.length < this.room) this.#addSpot(FILES);
+      this.message = 'New in Helm: Files. Find has it too';
       this.save(this.memory);
     }
   }
@@ -115,7 +128,8 @@ export class Engine {
   }
 
   entry(id) {
-    return this.entries.find((e) => e.id === id);
+    // Any folder can be on the frame, also one that Find doesn't list.
+    return this.entries.find((e) => e.id === id) ?? (id?.startsWith('folder:') ? this.spot(id) : undefined);
   }
 
   spot(id) {
@@ -186,17 +200,19 @@ export class Engine {
     };
     const its = spot ? this.windows.filter((w) => this.#spotOf(w) === spot) : [];
     const open = its.find((w) => w.screen === this.screen) ?? its[0];
+    const page = isPage(entry.id);
     try {
-      if (open) await this.desktop.show(open.handle);
+      if (page) this.page = entry.id;
+      else if (open) await this.desktop.show(open.handle);
       else await this.desktop.open(entry.id);
     } catch (e) {
       this.message = `${entry.name} would not open: ${e.message}`;
       return undefined;
     }
 
-    press.started = !open;
+    press.started = !open && !page;
     if (entry.id === 'sys:restart' || entry.id === 'sys:shutdown') this.message = `${entry.name} in 20 seconds`;
-    else this.message = open || isSystem(entry.id) ? entry.name : `Opening ${entry.name}`;
+    else this.message = open || page || isSystem(entry.id) ? entry.name : `Opening ${entry.name}`;
 
     // Turning the PC off is not a habit to build a bigger button for.
     if (learn && !isSystem(entry.id)) {
@@ -217,6 +233,82 @@ export class Engine {
     this.see(this.windows, this.front); // the window may have been quicker than the answer
     this.save(this.memory);
     return undefined;
+  }
+
+  // ---- Files ----
+
+  /** Opens a file with its own app. Which file it was is not remembered, only that its folder was used. */
+  async openFile(file, name) {
+    this.asking = false;
+    this.last = null;
+    const press = { source: 'file', entry: { id: `file:${file}`, name }, screen: this.screen, placed: new Set(), at: this.now(), before: new Set(this.windows.map((w) => w.handle)), started: true };
+    try {
+      await this.desktop.open(press.entry.id);
+    } catch (e) {
+      this.message = `${name} would not open: ${e.message}`;
+      return false;
+    }
+    this.message = `Opening ${name}`;
+    this.memory.misses = [...this.memory.misses, false].slice(-20);
+    this.last = press;
+    this.see(this.windows, this.front);
+    this.save(this.memory);
+    return true;
+  }
+
+  /** Something was done that `undo` can take back. It resolves to what to say about that. */
+  done(message, undo) {
+    this.message = message;
+    this.asking = false;
+    this.last = undo ? { source: 'files', undo } : null;
+    if (undo) this.memory.misses = [...this.memory.misses, false].slice(-20);
+  }
+
+  useFolder(folder) {
+    const f = (this.memory.folders[folder] ??= { score: 0, used: 0 });
+    f.score = Math.min(30, this.#decayed(f) + 1);
+    f.used = this.now();
+    this.save(this.memory);
+  }
+
+  /** How much room a folder has earned, like weight() for segments. */
+  folderWeight(folder) {
+    const f = this.memory.folders[folder];
+    return f ? 1 + Math.min(5, this.#decayed(f) / 2) : 1;
+  }
+
+  /** The folders used most. As everywhere, twice makes a habit. */
+  usualFolders(count) {
+    const f = this.memory.folders;
+    return Object.keys(f).filter((k) => this.#decayed(f[k]) >= 1.5).sort((a, b) => this.#decayed(f[b]) - this.#decayed(f[a])).slice(0, count);
+  }
+
+  sortFolder(folder, sort) {
+    (this.memory.folders[folder] ??= { score: 0, used: 0 }).sort = sort;
+    this.save(this.memory);
+  }
+
+  forgetFolder(folder) {
+    delete this.memory.folders[folder];
+    this.save(this.memory);
+  }
+
+  /** Gives a folder a segment of its own. */
+  keepFolder(folder, name) {
+    const id = `folder:${folder}`;
+    if (this.spot(id)) return;
+    const before = [...this.memory.spots];
+    const spot = this.#addSpot({ id, name });
+    if (!spot) {
+      this.message = 'The side column is full. Take something off it first, under What Helm knows';
+      return;
+    }
+    spot.score = 2; // asked for by hand, so it doesn't start as the least used one
+    this.save(this.memory);
+    this.done(`${name} is on the frame`, async () => {
+      this.memory.spots = before;
+      return `${name} is off the frame`;
+    });
   }
 
   #count(from, to, by) {
@@ -256,6 +348,13 @@ export class Engine {
   async notWhatIMeant() {
     const p = this.last;
     if (!p || this.asking) return;
+    if (p.undo) {
+      this.last = null;
+      this.memory.misses[this.memory.misses.length - 1] = true;
+      this.message = await p.undo().catch((e) => `That could not be taken back: ${e.message}`);
+      this.save(this.memory);
+      return;
+    }
     this.asking = true;
     let undone = '';
     if (isSystem(p.entry.id)) {
@@ -267,6 +366,15 @@ export class Engine {
         await this.desktop.close(opened[0].handle);
         undone = `${p.entry.name} is closed. `;
       } else if (opened.length) undone = `${p.entry.name} is still open. `;
+    }
+
+    if (p.source === 'file') {
+      // Files itself opens again, so there is nothing to ask.
+      this.neverMind();
+      this.message = undone || `${p.entry.name} stays open`;
+      this.memory.misses[this.memory.misses.length - 1] = true;
+      this.save(this.memory);
+      return;
     }
 
     if (p.added) {

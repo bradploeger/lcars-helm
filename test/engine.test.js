@@ -38,7 +38,7 @@ const names = (engine) => engine.memory.spots.map((s) => s.name);
 
 test('the first day is plain: everyday apps, all the same size', () => {
   const { engine } = setup();
-  assert.deepEqual(names(engine), ['Firefox', 'Thunderbird', 'File Explorer', 'Notepad', 'Settings']);
+  assert.deepEqual(names(engine), ['Firefox', 'Thunderbird', 'Files', 'Notepad', 'Settings']);
   assert.equal(new Set(engine.memory.spots.map((s) => engine.weight(s))).size, 1);
 });
 
@@ -86,7 +86,7 @@ test('a wrong press on a new segment is undone and changes the segment', async (
   assert.equal(pc.log.at(-1), 'close 1');
   assert.equal(engine.spot('app:Notepad').score, 0);
   await pc.pick('Paint');
-  assert.deepEqual(names(engine), ['Firefox', 'Thunderbird', 'File Explorer', 'Paint', 'Settings']);
+  assert.deepEqual(names(engine), ['Firefox', 'Thunderbird', 'Files', 'Paint', 'Settings']);
   assert.match(engine.message, /Notepad button is now Paint/);
 });
 

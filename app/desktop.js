@@ -2,7 +2,12 @@
 
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline';
+import { shell } from 'electron';
+import { restore } from './recycle.js';
 
 /** Events: state { windows, front, battery }, key, problem { text }, gone. */
 export class WindowsDesktop extends EventEmitter {
@@ -59,6 +64,12 @@ export class WindowsDesktop extends EventEmitter {
   show(window) { return this.ask('show', { window }); }
   close(window) { return this.ask('close', { window }); }
   move(window, screen) { return this.ask('move', { window, screen }); }
+
+  /** What is in a folder: { name, folder, size, changed, hidden }. */
+  list(folder) { return this.ask('list', { folder }); }
+  /** To the Recycle Bin. On a disk without one this fails, and the file stays. */
+  trash(file) { return shell.trashItem(file); }
+  restore(file, to) { return restore(file, to); }
 }
 
 const PRETEND = ['Android Studio', 'Calculator', 'Calendar', 'File Explorer', 'Firefox', 'Inkscape', 'Microsoft Edge', 'Notepad', 'Paint', 'Photos', 'Settings', 'Spotify', 'Terminal', 'Thunderbird', 'Visual Studio Code'];
@@ -67,6 +78,7 @@ export class PretendDesktop extends EventEmitter {
   #windows = [];
   #screens = [];
   #count = 0;
+  #bin = new Map(); // where something was to where it is now
 
   #tell() {
     this.emit('state', { windows: this.#windows.map((w) => ({ ...w })), front: this.#windows[0]?.handle ?? 0, battery: 82 });
@@ -87,8 +99,9 @@ export class PretendDesktop extends EventEmitter {
   }
 
   async open(id) {
-    if (!id.startsWith('app:')) return;
-    this.#windows.unshift({ handle: ++this.#count, title: id.slice(4), exe: `${id.slice(4).toLowerCase()}.exe`, screen: this.#screens[0], small: false });
+    const name = id.startsWith('app:') ? id.slice(4) : id.startsWith('file:') ? 'Notepad' : '';
+    if (!name) return;
+    this.#windows.unshift({ handle: ++this.#count, title: id.startsWith('file:') ? path.basename(id) : name, exe: `${name.toLowerCase()}.exe`, screen: this.#screens[0], small: false });
     this.#tell();
   }
 
@@ -108,6 +121,25 @@ export class PretendDesktop extends EventEmitter {
     const w = this.#windows.find((x) => x.handle === handle);
     if (w) w.screen = screen;
     this.#tell();
+  }
+
+  async list(folder) {
+    const names = await fs.readdir(folder);
+    const all = await Promise.all(names.map(async (name) => {
+      const s = await fs.stat(path.join(folder, name)).catch(() => null);
+      return s && { name, folder: s.isDirectory(), size: s.isDirectory() ? 0 : s.size, changed: s.mtimeMs, hidden: name.startsWith('.') };
+    }));
+    return all.filter(Boolean);
+  }
+
+  async trash(file) {
+    const to = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'helm-bin-')), path.basename(file));
+    await fs.rename(file, to);
+    this.#bin.set(file, to);
+  }
+
+  async restore(file, to) {
+    await fs.rename(this.#bin.get(file), to);
   }
 
   async end() {}

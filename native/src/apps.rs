@@ -105,6 +105,8 @@ pub fn open(entry: &str) -> Fallible<()> {
         }),
         "app" => execute(&format!(r"shell:AppsFolder\{what}"), ""),
         "file" => execute(what, ""),
+        // Lets Windows ask which app to use.
+        "with" => execute("rundll32.exe", &format!("shell32.dll,OpenAs_RunDLL {what}")),
         "settings" => execute(&format!("ms-settings:{what}"), ""),
         "web" => execute(&format!("https://{what}"), ""),
         "sys" => system(what),
@@ -114,6 +116,8 @@ pub fn open(entry: &str) -> Fallible<()> {
 
 /// Opens a file, program or address the way a double click does.
 pub fn execute(what: &str, arguments: &str) -> Fallible<()> {
+    // Programs expect to start in their own folder.
+    let folder = Path::new(what).parent().filter(|p| p.is_absolute()).map(|p| HSTRING::from(p.as_os_str()));
     let (what, arguments) = (HSTRING::from(what), HSTRING::from(arguments));
     with_com(|| {
         let mut info = SHELLEXECUTEINFOW {
@@ -121,6 +125,7 @@ pub fn execute(what: &str, arguments: &str) -> Fallible<()> {
             fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
             lpFile: PCWSTR(what.as_ptr()),
             lpParameters: PCWSTR(arguments.as_ptr()),
+            lpDirectory: folder.as_ref().map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr())),
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
         };
