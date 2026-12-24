@@ -3,11 +3,13 @@ import path from 'node:path';
 
 /** Everything Helm knows about its user. This is the whole of what gets saved. */
 export const emptyMemory = () => ({
-  version: 1,
+  version: 2,
   spots: [], // the side column: { id, name, exe, color, score, used, parts, corrections }
   next: {}, // what was opened after what, and how often
   words: {}, // words typed in Find, and what was picked for them
   homes: {}, // the screen each program was moved to, for PCs with more than one
+  folders: {}, // folders where something was opened or put: { score, used }, and how each is sorted: { sort }
+  hidden: false, // whether Files shows hidden files
   frames: {}, // screens where the frame was opened ('full') or cleared ('slim') by hand
   misses: [], // the last 20 presses, true where the press was wrong
   side: 'left',

@@ -2,12 +2,14 @@
 
 import { app, BrowserWindow, ipcMain, nativeTheme, screen, session } from 'electron';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Engine } from './engine/engine.js';
 import { MemoryFile } from './engine/memory.js';
 import { railRoom, screenNames, viewer } from './engine/layout.js';
 import { PretendDesktop, WindowsDesktop } from './desktop.js';
+import { Files } from './files.js';
 
 const here = import.meta.dirname;
 const asShell = process.argv.includes('--shell');
@@ -27,6 +29,7 @@ else app.whenReady().then(start).catch(fail);
 let desktop;
 let engine;
 let file;
+let files;
 const frames = new Map(); // screen id to { window, bounds, space, slim }
 let page; // the viewer window
 let pageScreen; // the screen it is on, or was last
@@ -63,20 +66,30 @@ async function start() {
   file = new MemoryFile(path.join(folder, 'memory.json'));
   desktop = pretend ? new PretendDesktop() : new WindowsDesktop(path.join(process.resourcesPath, 'native', 'helm-native.exe'));
   engine = new Engine({ desktop, memory: file.load(), save: (m) => file.save(m), onLeave: leave });
+  files = new Files({ pc: desktop, engine, places, changed: draw });
   desktop.on('gone', fail);
   desktop.on('state', (s) => {
     battery = s.battery;
+    // An app that comes to the front on the screen of Files gets the space.
+    const came = s.front !== engine.front && s.windows.find((w) => w.handle === s.front);
+    if (view === 'files' && came && came.screen === pageScreen && !page.isFocused()) page.hide();
     engine.see(s.windows, s.front);
     draw();
   });
-  desktop.on('key', () => (page.isVisible() ? back() : open('find', engine.windows.find((w) => w.handle === engine.front)?.screen)));
+  desktop.on('key', () => (page.isVisible() && view !== 'files' ? back() : open('find', engine.windows.find((w) => w.handle === engine.front)?.screen)));
   desktop.on('problem', (p) => {
     engine.message = p.text;
     draw();
   });
 
   page = newWindow({ alwaysOnTop: true });
-  page.on('blur', () => page.hide());
+  page.on('blur', () => {
+    // Files can stay open next to an app on another screen.
+    const at = view === 'files' && screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    if (!at || String(at.id) === pageScreen) page.hide();
+  });
+  page.on('focus', () => view === 'files' && files.glance().catch(fail));
+  setInterval(() => page.isVisible() && view === 'files' && files.glance().catch(fail), 2000);
   page.on('close', back);
   ipcMain.on('press', (event, what, ...details) => {
     const from = [...frames].find(([, f]) => f.window.webContents === event.sender)?.[0] ?? pageScreen;
@@ -93,7 +106,7 @@ async function start() {
   screen.on('display-added', place);
   screen.on('display-removed', place);
 
-  engine.setApps(await desktop.ask('apps'));
+  engine.setApps([...(await places()).filter((p) => !p.note).map((p) => ({ id: `folder:${p.path}`, name: p.name })), ...(await desktop.ask('apps'))]);
   loading = false;
   if (engine.firstDay) engine.message = 'The Windows key opens Find. Press anything, no button is wrong';
   draw();
@@ -200,6 +213,9 @@ function draw() {
   const slimScreens = new Set([...frames].filter(([, f]) => f.slim).map(([id]) => id));
   for (const [id, f] of frames) {
     const current = engine.currentOn(id);
+    const filesHere = view === 'files' && page.isVisible() && pageScreen === id;
+    // Files counts as the one in use where it is on the screen: by the segment of its folder, or else by its own.
+    const lit = filesHere ? engine.spot(`folder:${files.folder}`) ?? engine.spot('helm:files') : current;
     // A lower screen shows the segments with the most weight, still in their usual order.
     const room = railRoom(f.bounds.height, engine.textSize);
     const kept = m.spots.length > room ? new Set([...m.spots].sort((a, b) => engine.weight(b) - engine.weight(a)).slice(0, room)) : null;
@@ -211,7 +227,7 @@ function draw() {
     f.window.webContents.send('state', {
       ...look, slim: f.slim, battery, message: engine.message, canTakeBack: engine.canTakeBack, after: current?.name,
       send: other && { name: other.name, can: !!engine.topOn(id) },
-      spots: spots.map((s) => ({ key: s.id, name: s.name, color: s.color, weight: engine.weight(s), open: engine.isOpen(s), current: s === current })),
+      spots: spots.map((s) => ({ key: s.id, name: s.name, color: s.color, weight: engine.weight(s), open: engine.isOpen(s) || (filesHere && s === lit), current: s === lit })),
       next: engine.next(4, id).map((e) => ({ key: e.id, name: e.name })),
       // A window needs a button of its own when the side column has none for it, or when its app has more than one.
       open: near.filter((w) => !inRail.has(w.exe) || engine.windows.filter((x) => x.exe === w.exe).length > 1).slice(0, 6).map((w) => ({ key: w.handle, name: w.title })),
@@ -224,17 +240,43 @@ function draw() {
     asking: engine.asking, asked: engine.askedSpot && { id: engine.askedSpot.id, name: engine.askedSpot.name },
     found: view === 'find' ? engine.find(query).slice(0, 60).map(({ id, name: n }) => ({ id, name: n })) : [],
     keys: view === 'find' ? engine.nextKeys(query) : [],
+    files: view === 'files' && files.view(),
+    slim: frames.get(pageScreen)?.slim && { message: engine.message, canTakeBack: engine.canTakeBack },
     knows: view === 'knows' && {
       spots: m.spots.map((s) => ({ id: s.id, name: s.name, presses: s.parts.reduce((a, b) => a + b, 0) })),
       next: Object.entries(m.next).flatMap(([from, after]) => Object.entries(after).map(([to, count]) => ({ from, to, count, fromName: name(from), toName: name(to) }))).sort((a, b) => b.count - a.count),
       screens: engine.screens.length,
       homes: Object.entries(m.homes).map(([exe, id]) => ({ exe, name: engine.appOf(exe), screen: engine.screenName(id) })),
+      folders: engine.usualFolders(20).map((f) => ({ path: f, name: files.nameOf(f) })),
       words: Object.entries(m.words).map(([word, id]) => ({ word, name: name(id) })),
     },
   });
 }
 
-async function open(which, on = engine.screen) {
+/** Folders to start from. Drives come with a note on the room that is left. */
+async function places() {
+  const home = os.homedir();
+  const known = ['Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos'].flatMap((name) => {
+    try {
+      // Windows knows where these really are, such as in OneDrive.
+      return [{ name, path: pretend ? path.join(home, name) : app.getPath(name.toLowerCase()) }];
+    } catch {
+      return [];
+    }
+  });
+  const drives = process.platform === 'win32' ? [...'CDEFGHIJKLMNOPQRSTUVWXYZAB'].map((d) => ({ name: `Drive ${d}`, path: `${d}:\\`, drive: true })) : [{ name: 'This disk', path: '/', drive: true }];
+  // A network drive that is away can take very long to say so.
+  const soon = (work) => Promise.race([work.catch(() => null), new Promise((r) => setTimeout(r, 700, null))]);
+  const there = await Promise.all([{ name: 'Home', path: home }, ...known, ...drives].map(async ({ drive, ...p }) => {
+    if (!drive) return (await soon(fs.promises.stat(p.path))) && p;
+    const s = await soon(fs.promises.statfs(p.path));
+    return s && { ...p, note: `${Math.round((s.bavail * s.bsize) / 1e9).toLocaleString()} GB free` };
+  }));
+  const seen = new Set();
+  return there.filter((p) => p && !seen.has(p.path) && seen.add(p.path));
+}
+
+async function open(which, on = engine.screen, folder = undefined) {
   engine.screen = frames.has(on) ? on : [...frames.keys()][0];
   if (pageScreen !== engine.screen) {
     page.hide();
@@ -243,9 +285,11 @@ async function open(which, on = engine.screen) {
   }
   if (!page.isVisible() || which !== view) {
     query = '';
+    files.type('');
     opened++;
   }
   view = which;
+  if (which === 'files') files.open(folder).catch(fail);
   if (!page.isVisible()) {
     page.show();
     if (!pretend) await desktop.show(handle(page));
@@ -263,11 +307,18 @@ function back() {
 
 /** After a press, the app gets the space. The viewer only opens again to ask what was meant. */
 async function did(work) {
-  page.hide();
+  if (!engine.page) page.hide();
   query = '';
   await work;
-  draw();
+  // The press can also have been for a page of Helm's own.
+  const id = engine.page;
+  engine.page = null;
+  if (id) await open('files', engine.screen, id.startsWith('folder:') ? id.slice(7) : undefined);
+  else draw();
 }
+
+/** What the Files page may ask of files.js. */
+const inFilesPage = new Set(['go', 'up', 'type', 'more', 'mark', 'markAll', 'unmark', 'sortBy', 'hold', 'letGo', 'keep', 'put', 'trash', 'rename', 'newFolder']);
 
 const presses = {
   ready: async () => engine && page && hello.explorer !== undefined && draw(),
@@ -283,8 +334,9 @@ const presses = {
     draw();
   },
   wrong: async () => {
+    const inFiles = ['file', 'files'].includes(engine.last?.source);
     await engine.notWhatIMeant();
-    await open('find');
+    await open(inFiles ? 'files' : 'find');
   },
   never: async () => back(),
   off: async (id) => {
@@ -318,6 +370,24 @@ const presses = {
     engine.change({ frames: { ...engine.memory.frames, [id]: frames.get(id).slim ? 'full' : 'slim' } });
     page.hide();
     await place();
+  },
+  files: async (what, ...details) => {
+    if (!inFilesPage.has(what)) return;
+    await files[what](...details);
+    draw();
+  },
+  'open-file': async (at, name) => {
+    const { folder } = files;
+    if (!(await engine.openFile(at, name))) return draw();
+    engine.useFolder(folder);
+    page.hide();
+    draw();
+  },
+  'open-with': (at) => tryTo(desktop.open(`with:${at}`)),
+  bin: () => tryTo(desktop.open('file:shell:RecycleBinFolder')),
+  'forget-folder': async (folder) => {
+    engine.forgetFolder(folder);
+    draw();
   },
   file: () => tryTo(desktop.open(`file:${file.file}`)),
   settings: (which) => tryTo(desktop.open(`settings:${which}`)),
@@ -362,6 +432,12 @@ async function uninstall() {
 
 /** Hands the screen back to Windows. Without explorer.exe running, brings it up first. */
 async function leave() {
+  if (leaving) return;
+  if (files?.busy) {
+    engine.message = 'Files is still busy. Helm leaves when it is done';
+    draw();
+    await files.busy.catch(() => {});
+  }
   if (leaving) return;
   if (!hello.explorer && !(await desktop.ask('explorer').catch(() => false))) {
     engine.message = 'Windows would not bring its desktop up, so Helm stays';

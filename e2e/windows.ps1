@@ -65,14 +65,14 @@ Remove-Item shots\pid.txt, shots\presses.txt -ErrorAction SilentlyContinue
 $driver = Start-Process node -ArgumentList 'e2e/windows.mjs' -PassThru -NoNewWindow
 $last = $null; $lastSpace = ''; $settled = 0; $changes = 0
 $clock = [Diagnostics.Stopwatch]::StartNew(); $n = 0
-while ($clock.Elapsed.TotalSeconds -lt 48) {
+while ($clock.Elapsed.TotalSeconds -lt 96) {
   $space = [Look]::Space(); $now = [Look]::Windows()
   if ($null -ne $last) {
     $diff = @(Compare-Object @($last | Sort-Object) @($now | Sort-Object) | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
     if ($space -ne $lastSpace) { $diff += "space $space" }
     if ($diff.Count) {
       $t = $clock.Elapsed.TotalSeconds
-      if ($t -gt 42) { $settled++ }
+      if ($t -gt 88) { $settled++ }
       if ($changes++ -lt 80) { "{0:n2}s" -f $t; $diff | ForEach-Object { "   $_" } }
     }
   }
@@ -83,7 +83,7 @@ while ($clock.Elapsed.TotalSeconds -lt 48) {
 Shot 'helm-end'
 Get-Content shots\presses.txt
 $helm = Get-Process -Id (Get-Content shots\pid.txt)
-"changes: $changes in all, $settled after the first 42 seconds, with nothing pressed"
+"changes: $changes in all, $settled after the first 88 seconds, with nothing pressed"
 "problem: $(Get-Content $env:APPDATA\Helm\problem.txt -ErrorAction SilentlyContinue)"
 Get-Content $env:APPDATA\Helm\log.txt -ErrorAction SilentlyContinue
 "Helm still runs: $(-not $helm.HasExited)"
@@ -94,5 +94,6 @@ Stop-Process -Id $helm.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 4 # 
 if ($during -eq $before) { throw 'Helm did not get its space' }
 if ([Look]::Space() -ne $before) { throw 'Apps did not get their space back' }
 if (-not ([Look]::Windows() -match 'Shell_TrayWnd')) { throw 'The taskbar did not come back' }
+if (-not (Select-String -Quiet 'done$' shots\presses.txt)) { throw 'The presses took too long' }
 if (Select-String -Quiet FAILED shots\presses.txt) { throw 'A press failed' }
 if ($settled -gt 3) { throw "Helm keeps changing the screen: $settled changes after it should have settled" }

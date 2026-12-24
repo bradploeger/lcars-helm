@@ -10,6 +10,7 @@
 mod apps;
 mod bars;
 mod desk;
+mod files;
 mod keys;
 mod shell;
 
@@ -70,10 +71,19 @@ fn serve() {
         let Ok(line) = line else { break };
         let Ok(command) = serde_json::from_str::<Value>(&line) else { continue };
         let id = command["id"].clone();
-        send(match run(&command) {
-            Ok(value) => json!({ "id": id, "value": value }),
-            Err(e) => json!({ "id": id, "error": e.to_string() }),
-        });
+        let what = command["do"].as_str().unwrap_or_default().to_string();
+        let answer = move || {
+            send(match run(&command) {
+                Ok(value) => json!({ "id": id, "value": value }),
+                Err(e) => json!({ "id": id, "error": e.to_string() }),
+            })
+        };
+        // These can wait on a slow disk, or on a question that Windows asks first. The rest goes on meanwhile.
+        if matches!(what.as_str(), "list" | "open") {
+            std::thread::spawn(answer);
+        } else {
+            answer();
+        }
     }
     desk::restore();
 }
@@ -89,6 +99,7 @@ fn run(c: &Value) -> Fallible<Value> {
         "up" => json!(shell::tell_watcher()),
         "apps" => json!(apps::list()?.into_iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>()),
         "open" => apps::open(entry()).map(|_| Value::Null)?,
+        "list" => files::list(c["folder"].as_str().unwrap_or_default())?,
         "stop" => json!(apps::stop(entry())),
         "show" => desk::show(window()).map(|_| Value::Null)?,
         "close" => desk::close(window()).map(|_| Value::Null)?,

@@ -26,3 +26,38 @@ p { margin: 0 0 12px; color: #fff; max-width: 60ch; text-transform: none; font-s
 .row .pill { flex: none; height: calc(var(--size) + 12px); padding: 0 18px; }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; }
 .choices [aria-pressed=true] { background: #fff; }
+
+/* Files: places at the side, like the side column of the frame, and the folder next to them. */
+main.files { display: grid; grid-template-columns: calc(90px + var(--size) * 4) 1fr; gap: 16px; overflow: hidden; padding-right: 8px; }
+main.files > p { grid-column: 1 / -1; }
+#places { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--second) #000; }
+#places button { flex: var(--weight, 1) 0 calc(var(--size) + 10px); max-height: 110px; border-radius: 0; padding: 0 12px 3px; display: flex; align-items: flex-end; justify-content: space-between; flex-direction: row-reverse; gap: 8px; }
+#places button:first-child { border-radius: 24px 0 0 0; }
+#places button:last-child { border-radius: 0 0 0 24px; }
+#places small { font-size: calc(var(--size) - 5px); overflow: hidden; text-overflow: ellipsis; }
+#places [aria-current], #crumbs [aria-current], #heads [aria-pressed=true] { background: #fff; }
+#folder { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+#crumbs { flex: none; display: flex; gap: 4px; }
+#crumbs button { flex: 0 1 auto; height: calc(var(--size) + 12px); }
+#crumbs button:last-child { flex: 1 0 auto; max-width: 100%; border-radius: 0 100px 100px 0; }
+#heads { flex: none; display: flex; gap: 6px; align-items: center; }
+#heads .pill { height: calc(var(--size) + 8px); padding: 0 18px; }
+#filter { flex: 1; color: #fff; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+#filter.empty { color: var(--second); }
+#filter:not(.empty)::after { content: ''; display: inline-block; width: 9px; height: .9em; margin-left: 4px; vertical-align: -.08em; background: var(--main); }
+#list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--second) #000; }
+.file { display: grid; grid-template-columns: calc(var(--size) * 3 + 14px) 1fr calc(var(--size) * 6) calc(var(--size) * 4 + 8px); gap: 4px 10px; align-items: center; margin-bottom: 4px; height: calc(var(--size) + 12px); color: var(--second); }
+.file > * { height: 100%; line-height: calc(var(--size) + 12px); }
+.cap { background: var(--color); color: #000; border-radius: 100px 0 0 100px; padding: 0 8px 0 14px; text-align: right; font-size: calc(var(--size) - 3px); font-weight: 500; overflow: hidden; }
+/* File names keep their capitals, since those are part of the name. */
+.file .name { background: none; color: var(--color); text-align: left; padding: 0 6px; font-weight: 400; text-transform: none; }
+.file .name:active { color: #fff; }
+.file span { text-align: right; white-space: nowrap; overflow: hidden; font-size: calc(var(--size) - 2px); }
+.file.marked .cap { background: #fff; }
+.file.marked, .file.marked .name { color: #fff; }
+input.name { border: 0; outline: 2px solid var(--main); outline-offset: -2px; width: 100%; font: 400 var(--size)/1.2 Antonio, 'Arial Narrow', sans-serif; user-select: text; }
+.file input.name { color: #fff; }
+#crumbs, #filter { text-transform: none; }
+#does { flex: none; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-bottom: 4px; }
+#does .pill { flex: none; height: calc(var(--size) + 16px); padding: 0 18px; }
+#does .say { flex: 1 1 calc(var(--size) * 5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
